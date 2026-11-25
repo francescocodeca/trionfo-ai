@@ -1,1 +1,1 @@
-"""Trionfo: game engine and self-play agents for the Ferrarese card game."""
+"""Game engine and self-play agents for Trionfo, an Italian trick-taking card game."""
