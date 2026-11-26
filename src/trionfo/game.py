@@ -2,6 +2,11 @@
 
 from dataclasses import dataclass
 
+from trionfo.cards import NUM_STRENGTHS, NUM_SUITS
+
+# Strengths of the cards that form a cricca in one suit: Asso, 2 and 3.
+CRICCA_STRENGTHS = (7, 8, 9)
+
 
 @dataclass(frozen=True)
 class HandState:
@@ -48,3 +53,18 @@ def new_hand(hands: list[list[int]], chooser: int) -> HandState:
         trick=(),
         past_tricks=(),
     )
+
+
+def cricca_suits(hand: tuple[int, ...]) -> list[int]:
+    """Return the suits in which a hand holds a cricca (Asso, 2 and 3 of the same suit).
+
+    Args:
+        hand: Cards held by the player.
+
+    Returns:
+        The suits with a cricca, in increasing order; empty if there is none.
+    """
+    held = set(hand)
+    return [
+        s for s in range(NUM_SUITS) if all(NUM_STRENGTHS * s + f in held for f in CRICCA_STRENGTHS)
+    ]
