@@ -10,6 +10,7 @@ from trionfo.cards import card_from_names as card
 from trionfo.game import (
     choose_trump,
     cricca_suits,
+    first_chooser,
     hand_points,
     legal_plays,
     legal_trump_choices,
@@ -20,6 +21,24 @@ from trionfo.game import (
     to_move,
 )
 from trionfo.rules import legal_cards
+
+
+@pytest.mark.parametrize("seat", range(4))
+def test_first_chooser_is_the_holder_of_the_4_of_denari(seat):
+    hands = [
+        [card("3", "denari")],
+        [card("Re", "coppe")],
+        [card("4", "spade")],
+        [card("Asso", "bastoni")],
+    ]
+    hands[seat].append(card("4", "denari"))
+    assert first_chooser(hands) == seat
+
+
+@pytest.mark.parametrize("seed", range(20))
+def test_first_chooser_on_dealt_hands(seed):
+    hands = deal(np.random.default_rng(seed))
+    assert card("4", "denari") in hands[first_chooser(hands)]
 
 
 @pytest.mark.parametrize("chooser", range(4))

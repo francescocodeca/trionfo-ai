@@ -2,8 +2,18 @@
 
 from dataclasses import dataclass, replace
 
-from trionfo.cards import CARD_POINTS, NUM_PLAYERS, NUM_STRENGTHS, NUM_SUITS, strength
+from trionfo.cards import (
+    CARD_POINTS,
+    NUM_PLAYERS,
+    NUM_STRENGTHS,
+    NUM_SUITS,
+    card_from_names,
+    strength,
+)
 from trionfo.rules import legal_cards, trick_winner
+
+# Card whose holder chooses trump in the first hand of a game: the 4 of denari.
+FIRST_CHOOSER_CARD = card_from_names("4", "denari")
 
 # Strengths of the cards that form a cricca in one suit: Asso, 2 and 3.
 CRICCA_STRENGTHS = (7, 8, 9)
@@ -68,6 +78,18 @@ class Observation:
     leader: int
     trick: tuple[int, ...]
     past_tricks: tuple[tuple[int, tuple[int, ...]], ...]
+
+
+def first_chooser(hands: list[list[int]]) -> int:
+    """Return the seat that chooses trump in the first hand of a game: the holder of 4 of denari.
+
+    Args:
+        hands: Cards dealt to each seat, as returned by ``deal``.
+
+    Returns:
+        Seat in 0..3 holding FIRST_CHOOSER_CARD.
+    """
+    return next(seat for seat, hand in enumerate(hands) if FIRST_CHOOSER_CARD in hand)
 
 
 def new_hand(hands: list[list[int]], chooser: int) -> HandState:
