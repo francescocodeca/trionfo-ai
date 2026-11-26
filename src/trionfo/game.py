@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass, replace
 
-from trionfo.cards import NUM_STRENGTHS, NUM_SUITS
+from trionfo.cards import NUM_PLAYERS, NUM_STRENGTHS, NUM_SUITS
 
 # Strengths of the cards that form a cricca in one suit: Asso, 2 and 3.
 CRICCA_STRENGTHS = (7, 8, 9)
@@ -84,3 +84,18 @@ def choose_trump(state: HandState, trump: int, cricca: bool) -> HandState:
         The new state, with trump set and the chooser still to lead the first trick.
     """
     return replace(state, trump=trump, cricca=cricca)
+
+
+def to_move(state: HandState) -> int:
+    """Return the seat that must play the next card.
+
+    Play is clockwise from the leader of the current trick, so with k cards already on the trick
+    the seat to move is (leader + k) mod 4.
+
+    Args:
+        state: State after trump has been chosen, with the hand not over.
+
+    Returns:
+        Seat in 0..3.
+    """
+    return (state.leader + len(state.trick)) % NUM_PLAYERS

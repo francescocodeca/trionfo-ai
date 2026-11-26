@@ -1,11 +1,13 @@
 """Tests for the engine of a single hand."""
 
+from dataclasses import replace
+
 import numpy as np
 import pytest
 
 from trionfo.cards import NUM_CARDS, NUM_SUITS, SUIT_NAMES, deal
 from trionfo.cards import card_from_names as card
-from trionfo.game import choose_trump, cricca_suits, new_hand
+from trionfo.game import choose_trump, cricca_suits, new_hand, to_move
 
 
 @pytest.mark.parametrize("chooser", range(4))
@@ -72,3 +74,13 @@ def test_choose_trump_sets_only_trump_and_cricca(trump, declared):
     assert (after.trick, after.past_tricks) == ((), ())
     assert before.trump is None
     assert before.cricca is False
+
+
+@pytest.mark.parametrize(
+    ("leader", "expected_order"),
+    [(0, [0, 1, 2, 3]), (1, [1, 2, 3, 0]), (2, [2, 3, 0, 1]), (3, [3, 0, 1, 2])],
+)
+def test_to_move_goes_clockwise_from_leader(leader, expected_order):
+    state = choose_trump(new_hand(deal(np.random.default_rng(0)), leader), 0, False)
+    order = [to_move(replace(state, trick=tuple(range(k)))) for k in range(4)]
+    assert order == expected_order
