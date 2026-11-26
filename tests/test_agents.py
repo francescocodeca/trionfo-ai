@@ -1,9 +1,11 @@
-"""Tests for the fixed policies."""
+"""Tests for the agents and the fixed policies."""
+
+from collections import Counter
 
 import numpy as np
 import pytest
 
-from trionfo.agents import fixed_trump_choice
+from trionfo.agents import RandomAgent, fixed_trump_choice
 from trionfo.cards import card_from_names as card
 from trionfo.cards import deal
 from trionfo.game import cricca_suits, legal_trump_choices, new_hand
@@ -52,3 +54,20 @@ def test_fixed_trump_choice_is_legal_and_declares_every_cricca(seed):
     trump, declared = fixed_trump_choice(hand)
     assert (trump, declared) in legal_trump_choices(state)
     assert declared == bool(cricca_suits(hand))
+
+
+@pytest.mark.parametrize(
+    ("method", "legal"),
+    [
+        ("choose_trump", [(0, False), (1, False), (1, True), (2, False), (3, False)]),
+        ("play_card", [3, 17, 25]),
+    ],
+)
+def test_random_agent_picks_every_legal_action_uniformly(method, legal):
+    agent = RandomAgent(np.random.default_rng(0))
+    draws = [getattr(agent, method)(None, legal) for _ in range(6000)]
+    assert all(type(draw) is type(legal[0]) for draw in draws)
+    counts = Counter(draws)
+    assert set(counts) == set(legal)
+    for action in legal:
+        assert counts[action] / len(draws) == pytest.approx(1 / len(legal), abs=0.02)
