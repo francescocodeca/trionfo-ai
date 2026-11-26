@@ -3,10 +3,12 @@
 from dataclasses import dataclass, replace
 
 from trionfo.cards import NUM_PLAYERS, NUM_STRENGTHS, NUM_SUITS
-from trionfo.rules import trick_winner
+from trionfo.rules import legal_cards, trick_winner
 
 # Strengths of the cards that form a cricca in one suit: Asso, 2 and 3.
 CRICCA_STRENGTHS = (7, 8, 9)
+# Strength of the Ace, which the chooser must lead at the first trick after declaring a cricca.
+ACE_STRENGTH = 7
 
 
 @dataclass(frozen=True)
@@ -129,3 +131,20 @@ def play(state: HandState, card: int) -> HandState:
         trick=(),
         past_tricks=state.past_tricks + ((state.leader, trick),),
     )
+
+
+def legal_plays(state: HandState) -> list[int]:
+    """Return the cards the seat to move may play.
+
+    The seat must follow the lead suit if possible. After a declared cricca, the chooser must lead
+    the first trick with the Ace of trump.
+
+    Args:
+        state: State after trump has been chosen, with the hand not over.
+
+    Returns:
+        The playable cards, sorted; never empty.
+    """
+    if state.cricca and not state.past_tricks and not state.trick:
+        return [NUM_STRENGTHS * state.trump + ACE_STRENGTH]
+    return legal_cards(list(state.hands[to_move(state)]), list(state.trick))

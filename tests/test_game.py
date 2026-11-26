@@ -7,7 +7,7 @@ import pytest
 
 from trionfo.cards import NUM_CARDS, NUM_SUITS, SUIT_NAMES, deal
 from trionfo.cards import card_from_names as card
-from trionfo.game import choose_trump, cricca_suits, new_hand, play, to_move
+from trionfo.game import choose_trump, cricca_suits, legal_plays, new_hand, play, to_move
 from trionfo.rules import legal_cards
 
 
@@ -144,3 +144,42 @@ def test_play_full_random_hands_keep_every_card_once(seed):
     assert state.trick == ()
     assert len(state.past_tricks) == 10
     assert state.past_tricks[0][0] == chooser
+
+
+def cricca_hand(declared):
+    hands = [
+        cricca("coppe") + [card("4", "denari")],
+        [card("5", "coppe"), card("Re", "spade"), card("6", "bastoni"), card("7", "denari")],
+        [
+            card("Fante", "spade"),
+            card("Cavallo", "bastoni"),
+            card("5", "denari"),
+            card("6", "denari"),
+        ],
+        [card("4", "coppe"), card("4", "spade"), card("4", "bastoni"), card("Re", "denari")],
+    ]
+    return choose_trump(new_hand(hands, 0), SUIT_NAMES.index("coppe"), declared)
+
+
+@pytest.mark.parametrize(
+    ("declared", "expected_lead"),
+    [
+        (True, [card("Asso", "coppe")]),
+        (
+            False,
+            [card("4", "denari"), card("Asso", "coppe"), card("2", "coppe"), card("3", "coppe")],
+        ),
+    ],
+)
+def test_legal_plays_cricca_forces_the_ace_only_at_the_first_lead(declared, expected_lead):
+    state = cricca_hand(declared)
+    assert legal_plays(state) == expected_lead
+    state = play(state, card("Asso", "coppe"))
+    assert legal_plays(state) == [card("5", "coppe")]
+    state = play(state, card("5", "coppe"))
+    assert legal_plays(state) == list(state.hands[2])
+    state = play(state, card("Fante", "spade"))
+    assert legal_plays(state) == [card("4", "coppe")]
+    state = play(state, card("4", "coppe"))
+    assert state.leader == 0
+    assert legal_plays(state) == [card("4", "denari"), card("2", "coppe"), card("3", "coppe")]
