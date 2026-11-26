@@ -12,6 +12,7 @@ from trionfo.game import (
     cricca_suits,
     hand_points,
     legal_plays,
+    legal_trump_choices,
     new_hand,
     observation,
     play,
@@ -72,6 +73,32 @@ def test_cricca_suits_on_dealt_hands(seed):
         for s in range(NUM_SUITS):
             has_all_three = set(cricca(SUIT_NAMES[s])) <= set(hand)
             assert (s in found) == has_all_three
+
+
+@pytest.mark.parametrize(
+    ("chooser", "expected_declarations"),
+    [(0, [(2, True)]), (1, [(0, True), (1, True)]), (2, [])],
+)
+def test_legal_trump_choices_declare_only_the_chooser_cricche(chooser, expected_declarations):
+    hands = [
+        cricca("spade") + [card("4", "denari")],
+        cricca("denari") + cricca("coppe"),
+        [card("Asso", "bastoni"), card("2", "bastoni"), card("Re", "bastoni")],
+        [card("3", "bastoni"), card("5", "coppe")],
+    ]
+    choices = legal_trump_choices(new_hand(hands, chooser))
+    expected = [(s, False) for s in range(NUM_SUITS)] + expected_declarations
+    assert choices == sorted(expected)
+
+
+@pytest.mark.parametrize("seed", range(20))
+def test_legal_trump_choices_on_dealt_hands(seed):
+    state = new_hand(deal(np.random.default_rng(seed)), seed % 4)
+    choices = legal_trump_choices(state)
+    assert choices == sorted(set(choices))
+    assert [s for s, declared in choices if not declared] == list(range(NUM_SUITS))
+    declared_suits = [s for s, declared in choices if declared]
+    assert declared_suits == cricca_suits(state.hands[state.chooser])
 
 
 @pytest.mark.parametrize("trump", range(NUM_SUITS))

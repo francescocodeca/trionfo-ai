@@ -106,6 +106,23 @@ def cricca_suits(hand: tuple[int, ...]) -> list[int]:
     ]
 
 
+def legal_trump_choices(state: HandState) -> list[tuple[int, bool]]:
+    """Return the trump choices available to the chooser at the start of a hand.
+
+    Any suit may be named without declaring; a cricca may be declared only in a suit where the
+    chooser holds one, and that suit becomes trump. Cancelling the hand is not included.
+
+    Args:
+        state: State at the start of the hand, before trump is chosen.
+
+    Returns:
+        The legal (trump, cricca) pairs, sorted; 4, 5 or 6 of them.
+    """
+    choices = [(s, False) for s in range(NUM_SUITS)]
+    choices += [(s, True) for s in cricca_suits(state.hands[state.chooser])]
+    return sorted(choices)
+
+
 def choose_trump(state: HandState, trump: int, cricca: bool) -> HandState:
     """Return the state after the chooser names trump and possibly declares a cricca.
 
