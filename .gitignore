@@ -10,8 +10,9 @@ dist/
 .ruff_cache/
 .ipynb_checkpoints/
 
-# macOS
+# macOS and editor
 .DS_Store
+.vscode/
 
 # Training outputs (models, logs)
 runs/
