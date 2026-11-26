@@ -1,8 +1,19 @@
 """Tests for the card encoding."""
 
+import numpy as np
 import pytest
 
-from trionfo.cards import CARD_POINTS, NUM_CARDS, RANK_NAMES, card_name, strength, suit
+from trionfo.cards import (
+    CARD_POINTS,
+    HAND_SIZE,
+    NUM_CARDS,
+    NUM_PLAYERS,
+    RANK_NAMES,
+    card_name,
+    deal,
+    strength,
+    suit,
+)
 
 
 def test_encoding_round_trip():
@@ -58,3 +69,19 @@ def test_card_points_follow_rules():
 
 def test_deck_points_total():
     assert sum(CARD_POINTS[strength(card)] for card in range(NUM_CARDS)) == 32
+
+
+@pytest.mark.parametrize("seed", range(20))
+def test_deal_gives_every_card_once(seed):
+    hands = deal(np.random.default_rng(seed))
+    assert len(hands) == NUM_PLAYERS
+    for hand in hands:
+        assert len(hand) == HAND_SIZE
+        assert hand == sorted(hand)
+        assert all(type(card) is int for card in hand)
+    assert sorted(card for hand in hands for card in hand) == list(range(NUM_CARDS))
+
+
+def test_deal_is_reproducible():
+    assert deal(np.random.default_rng(0)) == deal(np.random.default_rng(0))
+    assert deal(np.random.default_rng(0)) != deal(np.random.default_rng(1))
