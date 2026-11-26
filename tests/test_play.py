@@ -1,0 +1,87 @@
+"""Tests for the loop that plays hands between agents."""
+
+import numpy as np
+import pytest
+
+from trionfo.agents import RandomAgent, fixed_trump_choice
+from trionfo.cards import HAND_SIZE, NUM_CARDS, deal
+from trionfo.cards import card_from_names as card
+from trionfo.game import Observation, hand_points, team_thirds
+from trionfo.play import play_hand
+
+
+@pytest.mark.parametrize("seed", range(50))
+def test_play_hand_random_agents_play_every_card_once(seed):
+    rng = np.random.default_rng(seed)
+    state = play_hand(deal(rng), seed % 4, [RandomAgent(rng)] * 4)
+    assert all(hand == () for hand in state.hands)
+    assert len(state.past_tricks) == HAND_SIZE
+    assert sorted(c for _, cards in state.past_tricks for c in cards) == list(range(NUM_CARDS))
+    assert sum(hand_points(state)) == (14 if state.cricca else 11)
+
+
+class FixedTrumpRandomAgent(RandomAgent):
+    def choose_trump(self, hand, legal):
+        return fixed_trump_choice(hand)
+
+
+def test_play_hand_declared_cricca_leads_the_ace_and_adds_three_points():
+    rng = np.random.default_rng(2)
+    state = play_hand(deal(rng), 2, [FixedTrumpRandomAgent(rng)] * 4)
+    assert (state.trump, state.cricca) == (1, True)
+    assert state.past_tricks[0][0] == 2
+    assert state.past_tricks[0][1][0] == card("Asso", "coppe")
+    thirds = team_thirds(state)
+    assert hand_points(state) == (thirds[0] // 3 + 3, thirds[1] // 3)
+    assert sum(hand_points(state)) == 14
+
+
+class IllegalTrumpAgent(RandomAgent):
+    def choose_trump(self, hand, legal):
+        return 0, True
+
+
+class IllegalCardAgent(RandomAgent):
+    def play_card(self, obs, legal):
+        return next(c for c in range(NUM_CARDS) if c not in legal)
+
+
+@pytest.mark.parametrize(
+    ("agent_class", "message"),
+    [(IllegalTrumpAgent, "illegal trump"), (IllegalCardAgent, "illegal card")],
+)
+def test_play_hand_rejects_illegal_actions(agent_class, message):
+    rng = np.random.default_rng(0)
+    with pytest.raises(ValueError, match=message):
+        play_hand(deal(rng), 0, [agent_class(rng)] * 4)
+
+
+class SpyAgent(RandomAgent):
+    def __init__(self, rng):
+        super().__init__(rng)
+        self.received = []
+
+    def choose_trump(self, hand, legal):
+        self.received.append(hand)
+        return super().choose_trump(hand, legal)
+
+    def play_card(self, obs, legal):
+        self.received.append(obs)
+        return super().play_card(obs, legal)
+
+
+@pytest.mark.parametrize("seed", range(20))
+def test_play_hand_agents_see_only_their_own_cards(seed):
+    rng = np.random.default_rng(seed)
+    hands = deal(rng)
+    chooser = seed % 4
+    spies = [SpyAgent(rng) for _ in range(4)]
+    play_hand(hands, chooser, spies)
+    for seat, spy in enumerate(spies):
+        observations = spy.received
+        if seat == chooser:
+            assert observations[0] == tuple(hands[seat])
+            observations = observations[1:]
+        assert all(isinstance(obs, Observation) for obs in observations)
+        assert [len(obs.hand) for obs in observations] == list(range(HAND_SIZE, 0, -1))
+        assert all(set(obs.hand) <= set(hands[seat]) for obs in observations)
