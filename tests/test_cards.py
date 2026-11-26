@@ -9,6 +9,7 @@ from trionfo.cards import (
     NUM_CARDS,
     NUM_PLAYERS,
     RANK_NAMES,
+    card_from_names,
     card_name,
     deal,
     strength,
@@ -85,3 +86,15 @@ def test_deal_gives_every_card_once(seed):
 def test_deal_is_reproducible():
     assert deal(np.random.default_rng(0)) == deal(np.random.default_rng(0))
     assert deal(np.random.default_rng(0)) != deal(np.random.default_rng(1))
+
+
+def test_card_from_names_inverts_card_name():
+    for card in range(NUM_CARDS):
+        rank, suit_name = card_name(card).split(" di ")
+        assert card_from_names(rank, suit_name) == card
+
+
+@pytest.mark.parametrize(("rank", "suit_name"), [("Regina", "spade"), ("Asso", "cuori")])
+def test_card_from_names_rejects_unknown_names(rank, suit_name):
+    with pytest.raises(ValueError):
+        card_from_names(rank, suit_name)

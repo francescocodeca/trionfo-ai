@@ -3,14 +3,9 @@
 import numpy as np
 import pytest
 
-from trionfo.cards import NUM_CARDS, NUM_SUITS, RANK_NAMES, SUIT_NAMES, deal, strength, suit
+from trionfo.cards import NUM_CARDS, NUM_SUITS, SUIT_NAMES, deal, strength, suit
+from trionfo.cards import card_from_names as card
 from trionfo.rules import legal_cards, trick_winner
-
-
-def card(rank: str, suit_name: str) -> int:
-    """Build a card from its Italian rank and suit names, for readable tests."""
-    return 10 * SUIT_NAMES.index(suit_name) + RANK_NAMES.index(rank)
-
 
 HAND = sorted(
     [

@@ -67,3 +67,19 @@ def deal(rng: np.random.Generator) -> list[list[int]]:
     """
     deck = rng.permutation(NUM_CARDS).tolist()
     return [sorted(deck[seat * HAND_SIZE : (seat + 1) * HAND_SIZE]) for seat in range(NUM_PLAYERS)]
+
+
+def card_from_names(rank: str, suit_name: str) -> int:
+    """Return the card with the given Italian rank and suit names; inverse of ``card_name``.
+
+    Args:
+        rank: Rank name, one of ``RANK_NAMES`` (e.g. "Asso", "3").
+        suit_name: Suit name, one of ``SUIT_NAMES`` (e.g. "spade").
+
+    Returns:
+        Card index in 0..39.
+
+    Raises:
+        ValueError: If a name is not a valid rank or suit.
+    """
+    return NUM_STRENGTHS * SUIT_NAMES.index(suit_name) + RANK_NAMES.index(rank)
