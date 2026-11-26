@@ -5,7 +5,7 @@ import pytest
 
 from trionfo.cards import NUM_CARDS, NUM_SUITS, SUIT_NAMES, deal
 from trionfo.cards import card_from_names as card
-from trionfo.game import cricca_suits, new_hand
+from trionfo.game import choose_trump, cricca_suits, new_hand
 
 
 @pytest.mark.parametrize("chooser", range(4))
@@ -59,3 +59,16 @@ def test_cricca_suits_on_dealt_hands(seed):
         for s in range(NUM_SUITS):
             has_all_three = set(cricca(SUIT_NAMES[s])) <= set(hand)
             assert (s in found) == has_all_three
+
+
+@pytest.mark.parametrize("trump", range(NUM_SUITS))
+@pytest.mark.parametrize("declared", [False, True])
+def test_choose_trump_sets_only_trump_and_cricca(trump, declared):
+    before = new_hand(deal(np.random.default_rng(0)), 1)
+    after = choose_trump(before, trump, declared)
+    assert after.trump == trump
+    assert after.cricca is declared
+    assert (after.hands, after.chooser, after.leader) == (before.hands, 1, 1)
+    assert (after.trick, after.past_tricks) == ((), ())
+    assert before.trump is None
+    assert before.cricca is False

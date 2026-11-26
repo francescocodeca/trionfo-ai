@@ -1,6 +1,6 @@
 """Engine of a single hand: immutable state and pure functions that advance it."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from trionfo.cards import NUM_STRENGTHS, NUM_SUITS
 
@@ -68,3 +68,19 @@ def cricca_suits(hand: tuple[int, ...]) -> list[int]:
     return [
         s for s in range(NUM_SUITS) if all(NUM_STRENGTHS * s + f in held for f in CRICCA_STRENGTHS)
     ]
+
+
+def choose_trump(state: HandState, trump: int, cricca: bool) -> HandState:
+    """Return the state after the chooser names trump and possibly declares a cricca.
+
+    The choice is assumed legal; legality is defined by the function of legal choices.
+
+    Args:
+        state: State at the start of the hand, before trump is chosen.
+        trump: Trump suit in 0..3.
+        cricca: Whether the chooser declares a cricca in the trump suit.
+
+    Returns:
+        The new state, with trump set and the chooser still to lead the first trick.
+    """
+    return replace(state, trump=trump, cricca=cricca)
