@@ -3,6 +3,7 @@
 from dataclasses import dataclass, replace
 
 from trionfo.cards import NUM_PLAYERS, NUM_STRENGTHS, NUM_SUITS
+from trionfo.rules import trick_winner
 
 # Strengths of the cards that form a cricca in one suit: Asso, 2 and 3.
 CRICCA_STRENGTHS = (7, 8, 9)
@@ -99,3 +100,32 @@ def to_move(state: HandState) -> int:
         Seat in 0..3.
     """
     return (state.leader + len(state.trick)) % NUM_PLAYERS
+
+
+def play(state: HandState, card: int) -> HandState:
+    """Return the state after the seat to move plays a card.
+
+    The card is assumed legal; legality is defined by the function of legal cards. When the card
+    completes a trick, the trick is stored with its leader and its winner leads the next one.
+
+    Args:
+        state: State after trump has been chosen, with the hand not over.
+        card: Card played by the seat to move, held in its hand.
+
+    Returns:
+        The new state, with the card moved from the hand to the trick or the trick completed.
+    """
+    seat = to_move(state)
+    hand = tuple(c for c in state.hands[seat] if c != card)
+    hands = state.hands[:seat] + (hand,) + state.hands[seat + 1 :]
+    trick = state.trick + (card,)
+    if len(trick) < NUM_PLAYERS:
+        return replace(state, hands=hands, trick=trick)
+    winner = (state.leader + trick_winner(list(trick), state.trump)) % NUM_PLAYERS
+    return replace(
+        state,
+        hands=hands,
+        leader=winner,
+        trick=(),
+        past_tricks=state.past_tricks + ((state.leader, trick),),
+    )

@@ -7,7 +7,8 @@ import pytest
 
 from trionfo.cards import NUM_CARDS, NUM_SUITS, SUIT_NAMES, deal
 from trionfo.cards import card_from_names as card
-from trionfo.game import choose_trump, cricca_suits, new_hand, to_move
+from trionfo.game import choose_trump, cricca_suits, new_hand, play, to_move
+from trionfo.rules import legal_cards
 
 
 @pytest.mark.parametrize("chooser", range(4))
@@ -84,3 +85,62 @@ def test_to_move_goes_clockwise_from_leader(leader, expected_order):
     state = choose_trump(new_hand(deal(np.random.default_rng(0)), leader), 0, False)
     order = [to_move(replace(state, trick=tuple(range(k)))) for k in range(4)]
     assert order == expected_order
+
+
+def small_hand():
+    hands = [
+        [card("7", "spade"), card("Fante", "denari")],
+        [card("3", "coppe"), card("4", "spade")],
+        [card("Re", "coppe"), card("5", "bastoni")],
+        [card("4", "coppe"), card("Asso", "denari")],
+    ]
+    return choose_trump(new_hand(hands, 1), SUIT_NAMES.index("spade"), False)
+
+
+def test_play_moves_the_card_from_hand_to_trick():
+    before = small_hand()
+    after = play(before, card("3", "coppe"))
+    assert after.trick == (card("3", "coppe"),)
+    assert after.hands[1] == (card("4", "spade"),)
+    assert after.hands[0] == before.hands[0]
+    assert after.hands[2:] == before.hands[2:]
+    assert (after.leader, after.past_tricks) == (1, ())
+    assert before.trick == ()
+    assert before.hands[1] == (card("3", "coppe"), card("4", "spade"))
+
+
+def test_play_completes_tricks_and_the_winner_leads():
+    first = (card("3", "coppe"), card("Re", "coppe"), card("4", "coppe"), card("7", "spade"))
+    second = (
+        card("Fante", "denari"),
+        card("4", "spade"),
+        card("5", "bastoni"),
+        card("Asso", "denari"),
+    )
+    state = small_hand()
+    for c in first:
+        state = play(state, c)
+    assert (state.leader, state.trick) == (0, ())
+    assert state.past_tricks == ((1, first),)
+    for c in second:
+        state = play(state, c)
+    assert (state.leader, state.trick) == (1, ())
+    assert state.past_tricks == ((1, first), (0, second))
+    assert state.hands == ((), (), (), ())
+
+
+@pytest.mark.parametrize("seed", range(20))
+def test_play_full_random_hands_keep_every_card_once(seed):
+    rng = np.random.default_rng(seed)
+    chooser, trump = seed % 4, (seed // 4) % NUM_SUITS
+    state = choose_trump(new_hand(deal(rng), chooser), trump, False)
+    for _ in range(NUM_CARDS):
+        hand = state.hands[to_move(state)]
+        state = play(state, int(rng.choice(legal_cards(list(hand), list(state.trick)))))
+        played = [c for _, trick in state.past_tricks for c in trick]
+        cards = [c for hand in state.hands for c in hand] + list(state.trick) + played
+        assert sorted(cards) == list(range(NUM_CARDS))
+    assert state.hands == ((), (), (), ())
+    assert state.trick == ()
+    assert len(state.past_tricks) == 10
+    assert state.past_tricks[0][0] == chooser
