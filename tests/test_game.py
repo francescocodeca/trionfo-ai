@@ -7,7 +7,16 @@ import pytest
 
 from trionfo.cards import NUM_CARDS, NUM_SUITS, SUIT_NAMES, deal
 from trionfo.cards import card_from_names as card
-from trionfo.game import choose_trump, cricca_suits, legal_plays, new_hand, play, to_move
+from trionfo.game import (
+    choose_trump,
+    cricca_suits,
+    hand_points,
+    legal_plays,
+    new_hand,
+    play,
+    team_thirds,
+    to_move,
+)
 from trionfo.rules import legal_cards
 
 
@@ -183,3 +192,67 @@ def test_legal_plays_cricca_forces_the_ace_only_at_the_first_lead(declared, expe
     state = play(state, card("4", "coppe"))
     assert state.leader == 0
     assert legal_plays(state) == [card("4", "denari"), card("2", "coppe"), card("3", "coppe")]
+
+
+def test_team_thirds_gives_tricks_and_last_trick_to_the_winners():
+    state = small_hand()
+    for c in [
+        card("3", "coppe"),
+        card("Re", "coppe"),
+        card("4", "coppe"),
+        card("7", "spade"),
+        card("Fante", "denari"),
+        card("4", "spade"),
+        card("5", "bastoni"),
+        card("Asso", "denari"),
+    ]:
+        state = play(state, c)
+    assert team_thirds(state) == (2, 7)
+
+
+def random_finished_hand(seed):
+    rng = np.random.default_rng(seed)
+    chooser, trump = seed % 4, (seed // 4) % NUM_SUITS
+    state = choose_trump(new_hand(deal(rng), chooser), trump, False)
+    for _ in range(NUM_CARDS):
+        state = play(state, int(rng.choice(legal_plays(state))))
+    return state
+
+
+@pytest.mark.parametrize("seed", range(20))
+def test_team_thirds_add_up_to_35_in_full_hands(seed):
+    first, second = team_thirds(random_finished_hand(seed))
+    assert first + second == 35
+
+
+@pytest.mark.parametrize(("declared", "expected"), [(False, (2, 1)), (True, (5, 1))])
+def test_hand_points_round_down_and_add_the_cricca(declared, expected):
+    state = cricca_hand(declared)
+    for c in [
+        card("Asso", "coppe"),
+        card("5", "coppe"),
+        card("Fante", "spade"),
+        card("4", "coppe"),
+        card("3", "coppe"),
+        card("Re", "spade"),
+        card("Cavallo", "bastoni"),
+        card("4", "spade"),
+        card("2", "coppe"),
+        card("6", "bastoni"),
+        card("5", "denari"),
+        card("4", "bastoni"),
+        card("4", "denari"),
+        card("7", "denari"),
+        card("6", "denari"),
+        card("Re", "denari"),
+    ]:
+        assert c in legal_plays(state)
+        state = play(state, c)
+    assert team_thirds(state) == (8, 4)
+    assert hand_points(state) == expected
+
+
+@pytest.mark.parametrize("seed", range(20))
+def test_hand_points_add_up_to_11_without_cricca(seed):
+    first, second = hand_points(random_finished_hand(seed))
+    assert first + second == 11

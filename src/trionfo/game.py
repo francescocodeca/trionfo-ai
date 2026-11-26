@@ -2,13 +2,19 @@
 
 from dataclasses import dataclass, replace
 
-from trionfo.cards import NUM_PLAYERS, NUM_STRENGTHS, NUM_SUITS
+from trionfo.cards import CARD_POINTS, NUM_PLAYERS, NUM_STRENGTHS, NUM_SUITS, strength
 from trionfo.rules import legal_cards, trick_winner
 
 # Strengths of the cards that form a cricca in one suit: Asso, 2 and 3.
 CRICCA_STRENGTHS = (7, 8, 9)
 # Strength of the Ace, which the chooser must lead at the first trick after declaring a cricca.
 ACE_STRENGTH = 7
+# Bonus for winning the last trick, in thirds of a point (one whole point).
+LAST_TRICK_THIRDS = 3
+# Thirds in one point: each team rounds its thirds down to whole points at the end of a hand.
+THIRDS_PER_POINT = 3
+# Bonus for a declared cricca, in whole points, to the chooser's team.
+CRICCA_POINTS = 3
 
 
 @dataclass(frozen=True)
@@ -148,3 +154,41 @@ def legal_plays(state: HandState) -> list[int]:
     if state.cricca and not state.past_tricks and not state.trick:
         return [NUM_STRENGTHS * state.trump + ACE_STRENGTH]
     return legal_cards(list(state.hands[to_move(state)]), list(state.trick))
+
+
+def team_thirds(state: HandState) -> tuple[int, int]:
+    """Return the thirds of a point taken by each team in a finished hand.
+
+    Each trick's card points go to the team of its winner; the winner of the last trick also gets
+    LAST_TRICK_THIRDS. The two values always add up to 35.
+
+    Args:
+        state: State at the end of the hand, with all ten tricks played.
+
+    Returns:
+        Thirds of team 0 (seats 0 and 2) and of team 1 (seats 1 and 3).
+    """
+    thirds = [0, 0]
+    for leader, cards in state.past_tricks:
+        winner = (leader + trick_winner(list(cards), state.trump)) % NUM_PLAYERS
+        thirds[winner % 2] += sum(CARD_POINTS[strength(c)] for c in cards)
+    thirds[winner % 2] += LAST_TRICK_THIRDS
+    return thirds[0], thirds[1]
+
+
+def hand_points(state: HandState) -> tuple[int, int]:
+    """Return the points scored by each team in a finished hand.
+
+    Each team rounds its thirds down to whole points; a declared cricca adds CRICCA_POINTS to the
+    chooser's team. The two values add up to 11, or 14 with a cricca.
+
+    Args:
+        state: State at the end of the hand, with all ten tricks played.
+
+    Returns:
+        Points of team 0 (seats 0 and 2) and of team 1 (seats 1 and 3).
+    """
+    points = [thirds // THIRDS_PER_POINT for thirds in team_thirds(state)]
+    if state.cricca:
+        points[state.chooser % 2] += CRICCA_POINTS
+    return points[0], points[1]
