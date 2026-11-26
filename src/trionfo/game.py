@@ -43,6 +43,33 @@ class HandState:
     past_tricks: tuple[tuple[int, tuple[int, ...]], ...]
 
 
+@dataclass(frozen=True)
+class Observation:
+    """What one player can see of a hand: no other player's cards, seats relative to the observer.
+
+    Relative seats are 0 for the observer, 1 for the next player (on the left), 2 for the partner
+    and 3 for the previous player (on the right); absolute seat a has relative seat
+    (a - observer) mod 4.
+
+    Attributes:
+        hand: Cards still held by the observer, sorted.
+        chooser: Relative seat that chose trump.
+        trump: Trump suit in 0..3, or None before it is chosen.
+        cricca: Whether the chooser declared a cricca.
+        leader: Relative seat that led the current trick.
+        trick: Cards played on the current trick, in play order.
+        past_tricks: Completed tricks, in order, each as (relative leader, cards in play order).
+    """
+
+    hand: tuple[int, ...]
+    chooser: int
+    trump: int | None
+    cricca: bool
+    leader: int
+    trick: tuple[int, ...]
+    past_tricks: tuple[tuple[int, tuple[int, ...]], ...]
+
+
 def new_hand(hands: list[list[int]], chooser: int) -> HandState:
     """Return the state at the start of a hand, before trump is chosen.
 
@@ -108,6 +135,31 @@ def to_move(state: HandState) -> int:
         Seat in 0..3.
     """
     return (state.leader + len(state.trick)) % NUM_PLAYERS
+
+
+def observation(state: HandState, seat: int) -> Observation:
+    """Return what a seat can see of the hand.
+
+    Args:
+        state: Complete state of the hand.
+        seat: Absolute seat of the observer, in 0..3.
+
+    Returns:
+        The observer's view: its own cards only, every seat relative to the observer.
+    """
+
+    def relative(other: int) -> int:
+        return (other - seat) % NUM_PLAYERS
+
+    return Observation(
+        hand=state.hands[seat],
+        chooser=relative(state.chooser),
+        trump=state.trump,
+        cricca=state.cricca,
+        leader=relative(state.leader),
+        trick=state.trick,
+        past_tricks=tuple((relative(leader), cards) for leader, cards in state.past_tricks),
+    )
 
 
 def play(state: HandState, card: int) -> HandState:

@@ -13,6 +13,7 @@ from trionfo.game import (
     hand_points,
     legal_plays,
     new_hand,
+    observation,
     play,
     team_thirds,
     to_move,
@@ -256,3 +257,42 @@ def test_hand_points_round_down_and_add_the_cricca(declared, expected):
 def test_hand_points_add_up_to_11_without_cricca(seed):
     first, second = hand_points(random_finished_hand(seed))
     assert first + second == 11
+
+
+@pytest.mark.parametrize("seed", range(20))
+def test_observation_ignores_the_cards_of_the_other_seats(seed):
+    rng = np.random.default_rng(seed)
+    state = choose_trump(new_hand(deal(rng), seed % 4), (seed // 4) % NUM_SUITS, False)
+    for _ in range(seed):
+        state = play(state, int(rng.choice(legal_plays(state))))
+    seat = seed % 4
+    others = [s for s in range(4) if s != seat]
+    pool = [int(c) for c in rng.permutation([c for s in others for c in state.hands[s]])]
+    hands = list(state.hands)
+    for s in others:
+        size = len(hands[s])
+        hands[s], pool = tuple(sorted(pool[:size])), pool[size:]
+    swapped = replace(state, hands=tuple(hands))
+    assert swapped.hands != state.hands
+    assert observation(swapped, seat) == observation(state, seat)
+
+
+@pytest.mark.parametrize(
+    ("seat", "chooser", "leader", "first_leader", "hand"),
+    [
+        (0, 1, 0, 1, ()),
+        (1, 0, 3, 0, (card("4", "spade"),)),
+        (2, 3, 2, 3, (card("5", "bastoni"),)),
+        (3, 2, 1, 2, (card("Asso", "denari"),)),
+    ],
+)
+def test_observation_uses_seats_relative_to_the_observer(seat, chooser, leader, first_leader, hand):
+    first = (card("3", "coppe"), card("Re", "coppe"), card("4", "coppe"), card("7", "spade"))
+    state = small_hand()
+    for c in first + (card("Fante", "denari"),):
+        state = play(state, c)
+    obs = observation(state, seat)
+    assert (obs.chooser, obs.leader, obs.hand) == (chooser, leader, hand)
+    assert obs.past_tricks == ((first_leader, first),)
+    assert obs.trick == (card("Fante", "denari"),)
+    assert (obs.trump, obs.cricca) == (SUIT_NAMES.index("spade"), False)
