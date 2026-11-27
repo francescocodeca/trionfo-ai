@@ -1,10 +1,11 @@
 """Tests for the numeric encoding of observations and actions."""
 
+import numpy as np
 import pytest
 
 from trionfo.cards import NUM_CARDS, NUM_STRENGTHS, NUM_SUITS
 from trionfo.cards import card_from_names as card
-from trionfo.encoding import relative_card
+from trionfo.encoding import cards_vector, relative_card
 
 
 @pytest.mark.parametrize("trump", range(NUM_SUITS))
@@ -30,3 +31,19 @@ def test_relative_card_with_trump_denari_changes_nothing():
 )
 def test_relative_card_with_trump_spade(rank, suit_name, expected):
     assert relative_card(card(rank, suit_name), 2) == expected
+
+
+def test_cards_vector_puts_ones_at_the_reordered_indices():
+    v = cards_vector([card("3", "spade"), card("4", "denari")], 2)
+    assert v.shape == (NUM_CARDS,)
+    assert v.dtype == np.float32
+    assert np.flatnonzero(v).tolist() == [9, 10]
+
+
+def test_cards_vector_of_no_cards_is_all_zeros():
+    assert not cards_vector((), 1).any()
+
+
+@pytest.mark.parametrize("trump", range(NUM_SUITS))
+def test_cards_vector_of_the_whole_deck_is_all_ones(trump):
+    assert cards_vector(set(range(NUM_CARDS)), trump).all()
