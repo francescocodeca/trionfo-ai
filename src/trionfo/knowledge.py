@@ -1,5 +1,7 @@
 """What a player can deduce with certainty from its own observation."""
 
+from itertools import combinations
+
 from trionfo.cards import (
     CARD_POINTS,
     HAND_SIZE,
@@ -143,3 +145,29 @@ def points_taken(obs: Observation) -> tuple[int, int]:
     if len(obs.past_tricks) == HAND_SIZE:
         thirds[winner % 2] += LAST_TRICK_THIRDS
     return thirds[0], thirds[1]
+
+
+def _max_flow(supply: list[int], capacity: list[int], allowed: list[set[int]]) -> int:
+    """Return how many unseen cards can be placed in the other hands at most.
+
+    Max flow from suits to seats, computed as the minimum cut over every set of suits kept on
+    the source side.
+
+    Args:
+        supply: Number of cards to place for each suit.
+        capacity: Number of free places in each relative seat's hand.
+        allowed: For each suit, the seats that may still hold cards of it.
+
+    Returns:
+        The largest number of cards that can be placed; it equals sum(supply) exactly when some
+        split of the cards respects every constraint.
+    """
+    suits = range(len(supply))
+    best = sum(supply)
+    for k in range(1, len(supply) + 1):
+        for source_side in combinations(suits, k):
+            reached = set().union(*(allowed[s] for s in source_side))
+            cut = sum(supply[s] for s in suits if s not in source_side)
+            cut += sum(capacity[p] for p in reached)
+            best = min(best, cut)
+    return best

@@ -18,6 +18,7 @@ from trionfo.game import (
     to_move,
 )
 from trionfo.knowledge import (
+    _max_flow,
     current_winner,
     is_master,
     known_cards,
@@ -271,3 +272,29 @@ def test_known_cards_match_the_complete_state_after_a_cricca(seed):
             assert known[rel] == (in_hand if other == chooser and rel != 0 else set())
         legal = legal_plays(state)
         state = play(state, legal[rng.integers(len(legal))])
+
+
+ALL_SEATS = {1, 2, 3}
+
+
+@pytest.mark.parametrize(
+    ("supply", "capacity", "allowed", "expected"),
+    [
+        # Nothing to place.
+        ([0, 0, 0, 0], [0, 1, 1, 1], [ALL_SEATS] * 4, 0),
+        # No voids and enough room: every card finds a place.
+        ([2, 1, 0, 0], [0, 1, 1, 1], [ALL_SEATS] * 4, 3),
+        # 1 coppa and 3 spade, seat 1 void in coppe: the coppa goes to seat 2, all 4 fit.
+        ([0, 1, 3, 0], [0, 2, 2, 0], [ALL_SEATS, {2, 3}, ALL_SEATS, ALL_SEATS], 4),
+        # Same, but coppe closed to seat 2 too: the coppa only fits in seat 3, which is full.
+        ([0, 1, 3, 0], [0, 2, 2, 0], [ALL_SEATS, {3}, ALL_SEATS, ALL_SEATS], 3),
+        # Three denari that only seat 1 may hold, with one free place.
+        ([3, 0, 0, 0], [0, 1, 1, 1], [{1}, ALL_SEATS, ALL_SEATS, ALL_SEATS], 1),
+        # Two suits that only seat 1 may hold: room is 2 in total but 1 for them.
+        ([1, 1, 0, 0], [0, 1, 1, 0], [{1}, {1}, ALL_SEATS, ALL_SEATS], 1),
+    ],
+)
+def test_max_flow_places_as_many_cards_as_the_constraints_allow(
+    supply, capacity, allowed, expected
+):
+    assert _max_flow(supply, capacity, allowed) == expected
