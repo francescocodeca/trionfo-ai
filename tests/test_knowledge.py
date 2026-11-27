@@ -14,7 +14,7 @@ from trionfo.game import (
     play,
     to_move,
 )
-from trionfo.knowledge import is_master, known_voids, seen_cards
+from trionfo.knowledge import is_master, known_voids, seen_cards, unseen_counts
 
 
 def make_obs(hand, trick=(), past_tricks=(), leader=0):
@@ -120,5 +120,31 @@ def test_known_voids_are_true_in_the_complete_state(seed):
         for rel, suits in enumerate(known_voids(observation(state, seat))):
             hand = state.hands[(seat + rel) % NUM_PLAYERS]
             assert not any(suit(c) in suits for c in hand)
+        legal = legal_plays(state)
+        state = play(state, legal[rng.integers(len(legal))])
+
+
+def test_unseen_counts_at_the_start_count_the_other_players_cards():
+    hand = [card("4", "denari"), card("3", "denari"), card("Re", "coppe")]
+    assert unseen_counts(make_obs(hand)) == [8, 9, 10, 10]
+
+
+def test_unseen_counts_subtract_cards_played_in_every_trick():
+    hand = [card("Asso", "spade")]
+    trick = [card("2", "spade")]
+    cards = (card("4", "spade"), card("5", "spade"), card("6", "coppe"), card("7", "bastoni"))
+    obs = make_obs(hand, trick, [(0, cards)])
+    assert unseen_counts(obs) == [10, 9, 6, 9]
+
+
+@pytest.mark.parametrize("seed", range(20))
+def test_unseen_counts_match_the_complete_state(seed):
+    rng = np.random.default_rng(seed)
+    state = choose_trump(new_hand(deal(rng), seed % 4), seed % NUM_SUITS, False)
+    while not all(hand == () for hand in state.hands):
+        seat = to_move(state)
+        others = [c for other in range(NUM_PLAYERS) if other != seat for c in state.hands[other]]
+        truth = [sum(suit(c) == s for c in others) for s in range(NUM_SUITS)]
+        assert unseen_counts(observation(state, seat)) == truth
         legal = legal_plays(state)
         state = play(state, legal[rng.integers(len(legal))])

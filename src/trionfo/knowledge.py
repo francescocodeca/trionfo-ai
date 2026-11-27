@@ -1,6 +1,6 @@
 """What a player can deduce with certainty from its own observation."""
 
-from trionfo.cards import NUM_PLAYERS, NUM_STRENGTHS, strength, suit
+from trionfo.cards import NUM_PLAYERS, NUM_STRENGTHS, NUM_SUITS, strength, suit
 from trionfo.game import Observation
 
 
@@ -60,3 +60,20 @@ def known_voids(obs: Observation) -> list[set[int]]:
             if suit(c) != led:
                 voids[(leader + i) % NUM_PLAYERS].add(led)
     return voids
+
+
+def unseen_counts(obs: Observation) -> list[int]:
+    """Return how many cards of each suit the observer has not seen yet.
+
+    Those cards are in the other players' hands, in some unknown split.
+
+    Args:
+        obs: What the observer can see of the hand.
+
+    Returns:
+        One count per suit, each in 0..10.
+    """
+    counts = [NUM_STRENGTHS] * NUM_SUITS
+    for c in seen_cards(obs):
+        counts[suit(c)] -= 1
+    return counts
