@@ -6,6 +6,7 @@ import numpy as np
 import pytest
 
 from trionfo.agents import (
+    FixedTrumpAgent,
     HeuristicAgent,
     RandomAgent,
     fixed_trump_choice,
@@ -319,3 +320,29 @@ def test_heuristic_agents_play_whole_hands_deterministically(seed):
     state = play_hand(hands, seed % 4, [HeuristicAgent()] * 4)
     assert sum(hand_points(state)) == (14 if state.cricca else 11)
     assert play_hand(hands, seed % 4, [HeuristicAgent()] * 4) == state
+
+
+class LastCardSpy:
+    def __init__(self):
+        self.calls = []
+
+    def choose_trump(self, hand, legal):
+        raise AssertionError("the wrapped agent must not choose trump")
+
+    def play_card(self, obs, legal):
+        self.calls.append((obs, legal))
+        return legal[-1]
+
+
+@pytest.mark.parametrize("seed", range(20))
+def test_fixed_trump_agent_uses_the_fixed_rule_and_delegates_every_card(seed):
+    spy = LastCardSpy()
+    agent = FixedTrumpAgent(spy)
+    state = new_hand(deal(np.random.default_rng(seed)), seed % 4)
+    hand = state.hands[state.chooser]
+    assert agent.choose_trump(hand, legal_trump_choices(state)) == fixed_trump_choice(hand)
+    state = choose_trump(state, *fixed_trump_choice(hand))
+    obs = observation(state, to_move(state))
+    legal = legal_plays(state)
+    assert agent.play_card(obs, legal) == legal[-1]
+    assert spy.calls == [(obs, legal)]

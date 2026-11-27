@@ -3,7 +3,7 @@
 import numpy as np
 import pytest
 
-from trionfo.agents import RandomAgent, fixed_trump_choice
+from trionfo.agents import FixedTrumpAgent, RandomAgent
 from trionfo.cards import HAND_SIZE, NUM_CARDS, deal
 from trionfo.cards import card_from_names as card
 from trionfo.game import Observation, hand_points, team_thirds
@@ -20,14 +20,9 @@ def test_play_hand_random_agents_play_every_card_once(seed):
     assert sum(hand_points(state)) == (14 if state.cricca else 11)
 
 
-class FixedTrumpRandomAgent(RandomAgent):
-    def choose_trump(self, hand, legal):
-        return fixed_trump_choice(hand)
-
-
 def test_play_hand_declared_cricca_leads_the_ace_and_adds_three_points():
     rng = np.random.default_rng(2)
-    state = play_hand(deal(rng), 2, [FixedTrumpRandomAgent(rng)] * 4)
+    state = play_hand(deal(rng), 2, [FixedTrumpAgent(RandomAgent(rng))] * 4)
     assert (state.trump, state.cricca) == (1, True)
     assert state.past_tricks[0][0] == 2
     assert state.past_tricks[0][1][0] == card("Asso", "coppe")

@@ -98,6 +98,50 @@ class RandomAgent:
         return legal[self.rng.integers(len(legal))]
 
 
+class FixedTrumpAgent:
+    """Agent that chooses trump with the fixed rule and leaves card play to another agent.
+
+    Giving every agent the same trump rule makes an evaluation measure card play alone.
+
+    Attributes:
+        agent: Agent that plays the cards; its own trump choice is never used.
+    """
+
+    def __init__(self, agent: Agent) -> None:
+        """Initialize the wrapper.
+
+        Args:
+            agent: Agent that plays the cards.
+        """
+        self.agent = agent
+
+    def choose_trump(
+        self, hand: tuple[int, ...], legal: list[tuple[int, bool]]
+    ) -> tuple[int, bool]:
+        """Return the trump choice of the fixed rule.
+
+        Args:
+            hand: Cards held by the chooser.
+            legal: The legal (trump, cricca) pairs; not used, the fixed rule always gives one.
+
+        Returns:
+            One of the pairs in ``legal``.
+        """
+        return fixed_trump_choice(hand)
+
+    def play_card(self, obs: Observation, legal: list[int]) -> int:
+        """Return the card chosen by the wrapped agent.
+
+        Args:
+            obs: What the agent can see of the hand.
+            legal: The playable cards, as returned by ``legal_plays``.
+
+        Returns:
+            One of the cards in ``legal``.
+        """
+        return self.agent.play_card(obs, legal)
+
+
 def fixed_trump_choice(hand: tuple[int, ...]) -> tuple[int, bool]:
     """Return the trump choice of the fixed rule, which sees only the chooser's own cards.
 
