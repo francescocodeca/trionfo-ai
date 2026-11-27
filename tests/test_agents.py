@@ -185,7 +185,7 @@ SPADE_TRICKS = [
     (0, tuple(cards(["5", "6", "7", "Fante"], "spade"))),
     (0, tuple(cards(["Cavallo", "Re"], "spade") + cards(["4", "5"], "coppe"))),
 ]
-LEFT_VOID_IN_SPADE = (2, tuple(cards(["Re", "5", "6"], "spade") + cards(["4"], "coppe")))
+NEXT_VOID_IN_SPADE = (2, tuple(cards(["Re", "5", "6"], "spade") + cards(["4"], "coppe")))
 
 
 @pytest.mark.parametrize(
@@ -237,7 +237,7 @@ LEFT_VOID_IN_SPADE = (2, tuple(cards(["Re", "5", "6"], "spade") + cards(["4"], "
         (
             cards(["Asso", "5"], "denari"),
             cards(["3", "4"], "spade"),
-            [LEFT_VOID_IN_SPADE],
+            [NEXT_VOID_IN_SPADE],
             card("5", "denari"),
         ),
         # Third: a master trump led by the partner cannot be cut, load.

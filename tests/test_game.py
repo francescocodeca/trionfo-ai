@@ -137,7 +137,7 @@ def test_choose_trump_sets_only_trump_and_cricca(trump, declared):
     ("leader", "expected_order"),
     [(0, [0, 1, 2, 3]), (1, [1, 2, 3, 0]), (2, [2, 3, 0, 1]), (3, [3, 0, 1, 2])],
 )
-def test_to_move_goes_clockwise_from_leader(leader, expected_order):
+def test_to_move_follows_seat_order_from_leader(leader, expected_order):
     state = choose_trump(new_hand(deal(np.random.default_rng(0)), leader), 0, False)
     order = [to_move(replace(state, trick=tuple(range(k)))) for k in range(4)]
     assert order == expected_order

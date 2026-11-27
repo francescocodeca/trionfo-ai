@@ -50,7 +50,7 @@ def known_voids(obs: Observation) -> list[set[int]]:
         obs: What the observer can see of the hand.
 
     Returns:
-        One set of suits per relative seat (0 the observer, 1 left, 2 partner, 3 right).
+        One set of suits per relative seat (0 the observer, 1 next, 2 partner, 3 previous).
     """
     voids = [set() for _ in range(NUM_PLAYERS)]
     for leader, cards in (*obs.past_tricks, (obs.leader, obs.trick)):

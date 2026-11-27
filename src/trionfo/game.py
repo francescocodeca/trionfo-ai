@@ -31,7 +31,7 @@ CRICCA_POINTS = 3
 class HandState:
     """Complete state of a hand, including every player's cards. Only the engine sees it.
 
-    Seats are absolute, 0..3, in clockwise play order; seats 0, 2 and 1, 3 are partners.
+    Seats are absolute, 0..3, numbered in play order; seats 0, 2 and 1, 3 are partners.
     Fields that can be derived from others (player to move, trick winners, points) are not stored.
 
     Attributes:
@@ -57,9 +57,8 @@ class HandState:
 class Observation:
     """What one player can see of a hand: no other player's cards, seats relative to the observer.
 
-    Relative seats are 0 for the observer, 1 for the next player (on the left), 2 for the partner
-    and 3 for the previous player (on the right); absolute seat a has relative seat
-    (a - observer) mod 4.
+    Relative seats are 0 for the observer, 1 for the next player in play order, 2 for the partner
+    and 3 for the previous player; absolute seat a has relative seat (a - observer) mod 4.
 
     Attributes:
         hand: Cards still held by the observer, sorted.
@@ -164,8 +163,8 @@ def choose_trump(state: HandState, trump: int, cricca: bool) -> HandState:
 def to_move(state: HandState) -> int:
     """Return the seat that must play the next card.
 
-    Play is clockwise from the leader of the current trick, so with k cards already on the trick
-    the seat to move is (leader + k) mod 4.
+    Play follows seat order from the leader of the current trick, so with k cards already on the
+    trick the seat to move is (leader + k) mod 4.
 
     Args:
         state: State after trump has been chosen, with the hand not over.
