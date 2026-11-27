@@ -2,6 +2,7 @@
 
 from trionfo.cards import NUM_PLAYERS, NUM_STRENGTHS, NUM_SUITS, strength, suit
 from trionfo.game import Observation
+from trionfo.rules import trick_winner
 
 
 def seen_cards(obs: Observation) -> set[int]:
@@ -77,3 +78,17 @@ def unseen_counts(obs: Observation) -> list[int]:
     for c in seen_cards(obs):
         counts[suit(c)] -= 1
     return counts
+
+
+def current_winner(obs: Observation) -> tuple[int, int]:
+    """Return who is winning the current trick so far, and with which card.
+
+    Args:
+        obs: What the observer can see of the hand, with trump chosen and at least one card on
+            the current trick.
+
+    Returns:
+        The relative seat winning the trick so far and the card it played.
+    """
+    position = trick_winner(list(obs.trick), obs.trump)
+    return (obs.leader + position) % NUM_PLAYERS, obs.trick[position]

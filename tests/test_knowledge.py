@@ -14,7 +14,7 @@ from trionfo.game import (
     play,
     to_move,
 )
-from trionfo.knowledge import is_master, known_voids, seen_cards, unseen_counts
+from trionfo.knowledge import current_winner, is_master, known_voids, seen_cards, unseen_counts
 
 
 def make_obs(hand, trick=(), past_tricks=(), leader=0):
@@ -146,5 +146,35 @@ def test_unseen_counts_match_the_complete_state(seed):
         others = [c for other in range(NUM_PLAYERS) if other != seat for c in state.hands[other]]
         truth = [sum(suit(c) == s for c in others) for s in range(NUM_SUITS)]
         assert unseen_counts(observation(state, seat)) == truth
+        legal = legal_plays(state)
+        state = play(state, legal[rng.integers(len(legal))])
+
+
+@pytest.mark.parametrize(
+    ("leader", "trick", "expected"),
+    [
+        (2, [("Re", "coppe")], (2, ("Re", "coppe"))),
+        (1, [("Re", "coppe"), ("3", "coppe")], (2, ("3", "coppe"))),
+        (3, [("4", "denari"), ("Asso", "spade")], (3, ("4", "denari"))),
+        (1, [("3", "denari"), ("4", "bastoni"), ("Asso", "denari")], (2, ("4", "bastoni"))),
+    ],
+)
+def test_current_winner_gives_relative_seat_and_card(leader, trick, expected):
+    obs = make_obs([], trick=[card(*c) for c in trick], leader=leader)
+    assert current_winner(obs) == (expected[0], card(*expected[1]))
+
+
+@pytest.mark.parametrize("seed", range(20))
+def test_current_winner_agrees_with_the_engine_when_the_last_card_does_not_win(seed):
+    rng = np.random.default_rng(seed)
+    state = choose_trump(new_hand(deal(rng), seed % 4), seed % NUM_SUITS, False)
+    while not all(hand == () for hand in state.hands):
+        if len(state.trick) == NUM_PLAYERS - 1:
+            seat = to_move(state)
+            winner, _ = current_winner(observation(state, seat))
+            for c in legal_plays(state):
+                next_leader = play(state, c).leader
+                if next_leader != seat:
+                    assert (next_leader - seat) % NUM_PLAYERS == winner
         legal = legal_plays(state)
         state = play(state, legal[rng.integers(len(legal))])
