@@ -4,12 +4,19 @@ from typing import Protocol
 
 import numpy as np
 
-from trionfo.cards import CARD_POINTS, NUM_SUITS, strength, suit
+from trionfo.cards import CARD_POINTS, NUM_PLAYERS, NUM_STRENGTHS, NUM_SUITS, strength, suit
 from trionfo.game import ACE_STRENGTH, Observation, cricca_suits
-from trionfo.knowledge import is_master
+from trionfo.knowledge import current_winner, is_master, known_voids, unseen_counts
+from trionfo.rules import trick_winner
 
 # Strength of the 3, the highest card of every suit; the 2 is just below it.
 THREE_STRENGTH = 9
+# Relative seats of the partner and of the next player, who plays last when the partner leads.
+PARTNER = 2
+NEXT = 1
+# Unseen cards of the lead suit from which the next player is assumed to hold one, so that a
+# master card of the partner is safe from a cut; the risk is roughly (2/3)^k.
+MIN_UNSEEN_TO_LOAD = 4
 
 
 class Agent(Protocol):
@@ -143,8 +150,111 @@ def heuristic_lead(obs: Observation, legal: list[int]) -> int:
     short = [
         cards
         for cards in by_suit.values()
-        if len(cards) <= 2 and all(CARD_POINTS[strength(c)] == 0 for c in cards)
+        if len(cards) <= 2 and all(_points(c) == 0 for c in cards)
     ]
     if short:
         return min(short, key=len)[0]
-    return min(legal, key=lambda c: (suit(c) == obs.trump, CARD_POINTS[strength(c)], strength(c)))
+    return min(legal, key=lambda c: _cost(c, obs.trump))
+
+
+def _points(card: int) -> int:
+    """Return the points of a card, in thirds of a point.
+
+    Args:
+        card: Card index in 0..39.
+
+    Returns:
+        3 for an Ace, 1 for a 3, 2 or face card, 0 otherwise.
+    """
+    return CARD_POINTS[strength(card)]
+
+
+def _cost(card: int, trump: int) -> tuple[bool, int, int]:
+    """Return a sort key from the cheapest card to give away to the most valuable one.
+
+    Args:
+        card: Card index in 0..39.
+        trump: Trump suit of the hand.
+
+    Returns:
+        (is trump, points, strength): cards outside trump first, then fewer points, then lower
+        strength.
+    """
+    return suit(card) == trump, _points(card), strength(card)
+
+
+def heuristic_follow(obs: Observation, legal: list[int]) -> int:
+    """Return the card the heuristic agent plays when the trick is already open.
+
+    Rules in order: if the partner is winning, give the card with the most points when the trick
+    is safe (the agent plays last, or the partner's card is master and the next player is unlikely
+    to cut), the cheapest card otherwise; second to play with the Ace and the 2 or 3 of the lead
+    suit, play the Ace if it wins now; win with the lowest winning card, cutting with trump only if
+    the trick holds points; otherwise give the cheapest card.
+
+    Args:
+        obs: What the agent can see of the hand, with at least one card on the current trick.
+        legal: The playable cards, as returned by ``legal_plays``.
+
+    Returns:
+        One of the cards in ``legal``.
+    """
+    trump = obs.trump
+    led = suit(obs.trick[0])
+    position = len(obs.trick)
+    winner, winning_card = current_winner(obs)
+    if winner == PARTNER:
+        last = position == NUM_PLAYERS - 1
+        no_cut = led == trump or (
+            led not in known_voids(obs)[NEXT] and unseen_counts(obs)[led] >= MIN_UNSEEN_TO_LOAD
+        )
+        if last or (is_master(winning_card, obs) and no_cut):
+            return max(legal, key=lambda c: (suit(c) != trump, _points(c), -strength(c)))
+        return min(legal, key=lambda c: _cost(c, trump))
+    ace = NUM_STRENGTHS * led + ACE_STRENGTH
+    ace_second = position == 1 and led != trump and strength(obs.trick[0]) < ACE_STRENGTH
+    if ace_second and ace in legal and (ace + 1 in legal or ace + 2 in legal):
+        return ace
+    winners = [c for c in legal if trick_winner([*obs.trick, c], trump) == position]
+    in_suit = [c for c in winners if suit(c) == led]
+    if in_suit:
+        return min(in_suit, key=strength)
+    if winners and any(_points(c) for c in obs.trick):
+        return min(winners, key=strength)
+    return min(legal, key=lambda c: _cost(c, trump))
+
+
+class HeuristicAgent:
+    """Agent that plays fixed rules written by hand: a reference opponent stronger than random.
+
+    It chooses trump with the fixed rule, and plays cards with the lead and follow rules. It is
+    deterministic and keeps no state.
+    """
+
+    def choose_trump(
+        self, hand: tuple[int, ...], legal: list[tuple[int, bool]]
+    ) -> tuple[int, bool]:
+        """Return the trump choice of the fixed rule.
+
+        Args:
+            hand: Cards held by the chooser.
+            legal: The legal (trump, cricca) pairs; not used, the fixed rule always gives one.
+
+        Returns:
+            One of the pairs in ``legal``.
+        """
+        return fixed_trump_choice(hand)
+
+    def play_card(self, obs: Observation, legal: list[int]) -> int:
+        """Return the card given by the lead rules on an empty trick, the follow rules otherwise.
+
+        Args:
+            obs: What the agent can see of the hand.
+            legal: The playable cards, as returned by ``legal_plays``.
+
+        Returns:
+            One of the cards in ``legal``.
+        """
+        if not obs.trick:
+            return heuristic_lead(obs, legal)
+        return heuristic_follow(obs, legal)

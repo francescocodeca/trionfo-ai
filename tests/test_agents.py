@@ -5,13 +5,20 @@ from collections import Counter
 import numpy as np
 import pytest
 
-from trionfo.agents import RandomAgent, fixed_trump_choice, heuristic_lead
+from trionfo.agents import (
+    HeuristicAgent,
+    RandomAgent,
+    fixed_trump_choice,
+    heuristic_follow,
+    heuristic_lead,
+)
+from trionfo.cards import NUM_PLAYERS, deal
 from trionfo.cards import card_from_names as card
-from trionfo.cards import deal
 from trionfo.game import (
     Observation,
     choose_trump,
     cricca_suits,
+    hand_points,
     legal_plays,
     legal_trump_choices,
     new_hand,
@@ -19,6 +26,8 @@ from trionfo.game import (
     play,
     to_move,
 )
+from trionfo.play import play_hand
+from trionfo.rules import legal_cards
 
 
 def cards(ranks, suit_name):
@@ -158,3 +167,155 @@ def test_heuristic_lead_is_always_legal(seed):
         if not state.trick:
             assert heuristic_lead(observation(state, to_move(state)), legal) in legal
         state = play(state, legal[rng.integers(len(legal))])
+
+
+def follow_obs(hand, trick, past_tricks=()):
+    return Observation(
+        hand=tuple(sorted(hand)),
+        chooser=0,
+        trump=3,
+        cricca=False,
+        leader=(NUM_PLAYERS - len(trick)) % NUM_PLAYERS,
+        trick=tuple(trick),
+        past_tricks=tuple(past_tricks),
+    )
+
+
+SPADE_TRICKS = [
+    (0, tuple(cards(["5", "6", "7", "Fante"], "spade"))),
+    (0, tuple(cards(["Cavallo", "Re"], "spade") + cards(["4", "5"], "coppe"))),
+]
+LEFT_VOID_IN_SPADE = (2, tuple(cards(["Re", "5", "6"], "spade") + cards(["4"], "coppe")))
+
+
+@pytest.mark.parametrize(
+    ("hand", "trick", "past_tricks", "expected"),
+    [
+        # Rule 5, last: the partner wins, load the card with the most points outside trump.
+        (
+            cards(["Asso", "Fante"], "spade") + cards(["6"], "denari"),
+            cards(["4", "Re", "5"], "coppe"),
+            [],
+            card("Asso", "spade"),
+        ),
+        # Rule 5, last: equal points, give the Re and keep the 3.
+        (
+            cards(["Re", "3"], "spade") + cards(["4"], "denari"),
+            cards(["4", "Re", "5"], "coppe"),
+            [],
+            card("Re", "spade"),
+        ),
+        # Rule 5, last and following suit: load without overtaking the partner.
+        (
+            cards(["6", "Cavallo"], "coppe") + cards(["Asso"], "spade"),
+            cards(["4", "Re", "5"], "coppe"),
+            [],
+            card("Cavallo", "coppe"),
+        ),
+        # Rule 5, third: the partner's 3 is master and many spade are unseen, load.
+        (
+            cards(["Asso", "5"], "denari"),
+            cards(["3", "4"], "spade"),
+            [],
+            card("Asso", "denari"),
+        ),
+        # Third: the partner's Re is not master, give the cheapest card and do not cut him.
+        (
+            cards(["Asso", "5"], "denari") + cards(["4"], "bastoni"),
+            cards(["Re", "4"], "spade"),
+            [],
+            card("5", "denari"),
+        ),
+        # Third: only two spade unseen, a cut is likely, do not load.
+        (
+            cards(["Asso", "5"], "denari"),
+            cards(["3", "4"], "spade"),
+            SPADE_TRICKS,
+            card("5", "denari"),
+        ),
+        # Third: the next player has shown no spade, do not load.
+        (
+            cards(["Asso", "5"], "denari"),
+            cards(["3", "4"], "spade"),
+            [LEFT_VOID_IN_SPADE],
+            card("5", "denari"),
+        ),
+        # Third: a master trump led by the partner cannot be cut, load.
+        (
+            cards(["Asso", "5"], "denari"),
+            cards(["3", "4"], "bastoni"),
+            [],
+            card("Asso", "denari"),
+        ),
+        # Rule 6, ace second: with the Ace and the 2, the Ace instead of the cheaper Re.
+        (cards(["Asso", "2", "Re"], "coppe"), cards(["5"], "coppe"), [], card("Asso", "coppe")),
+        # No ace second without the 2 or the 3: the Re wins more cheaply.
+        (cards(["Asso", "Re"], "coppe"), cards(["5"], "coppe"), [], card("Re", "coppe")),
+        # No ace second when the Ace would not win: give the cheapest card.
+        (cards(["Asso", "2", "Re"], "coppe"), cards(["3"], "coppe"), [], card("Re", "coppe")),
+        # Rule 7: win in suit with the lowest winning card.
+        (
+            cards(["Cavallo", "3"], "coppe"),
+            cards(["Fante", "4", "6"], "coppe"),
+            [],
+            card("Cavallo", "coppe"),
+        ),
+        # Rule 7: cut with the lowest trump when the trick holds points.
+        (
+            cards(["4", "6"], "bastoni") + cards(["7"], "denari"),
+            cards(["Re", "4", "5"], "coppe"),
+            [],
+            card("4", "bastoni"),
+        ),
+        # Rule 8: no points on the trick, do not cut.
+        (
+            cards(["4"], "bastoni") + cards(["7"], "denari"),
+            cards(["4", "5", "6"], "coppe"),
+            [],
+            card("7", "denari"),
+        ),
+        # Rule 8: cannot win, give the cheapest card of the suit.
+        (cards(["4", "Re"], "coppe"), cards(["3"], "coppe"), [], card("4", "coppe")),
+        # Rule 8: only trumps and no points, never the highest trump.
+        (cards(["4", "Asso"], "bastoni"), cards(["4"], "coppe"), [], card("4", "bastoni")),
+    ],
+)
+def test_heuristic_follow_examples(hand, trick, past_tricks, expected):
+    obs = follow_obs(hand, trick, past_tricks)
+    assert heuristic_follow(obs, legal_cards(sorted(hand), trick)) == expected
+
+
+@pytest.mark.parametrize("seed", range(20))
+def test_heuristic_follow_is_always_legal(seed):
+    rng = np.random.default_rng(seed)
+    state = new_hand(deal(rng), seed % 4)
+    state = choose_trump(state, *fixed_trump_choice(state.hands[state.chooser]))
+    while not all(hand == () for hand in state.hands):
+        legal = legal_plays(state)
+        if state.trick:
+            assert heuristic_follow(observation(state, to_move(state)), legal) in legal
+        state = play(state, legal[rng.integers(len(legal))])
+
+
+@pytest.mark.parametrize("seed", range(20))
+def test_heuristic_agent_uses_the_fixed_trump_rule_and_the_lead_and_follow_rules(seed):
+    rng = np.random.default_rng(seed)
+    agent = HeuristicAgent()
+    state = new_hand(deal(rng), seed % 4)
+    hand = state.hands[state.chooser]
+    assert agent.choose_trump(hand, legal_trump_choices(state)) == fixed_trump_choice(hand)
+    state = choose_trump(state, *fixed_trump_choice(hand))
+    while not all(hand == () for hand in state.hands):
+        legal = legal_plays(state)
+        obs = observation(state, to_move(state))
+        rule = heuristic_follow if obs.trick else heuristic_lead
+        assert agent.play_card(obs, legal) == rule(obs, legal)
+        state = play(state, legal[rng.integers(len(legal))])
+
+
+@pytest.mark.parametrize("seed", range(20))
+def test_heuristic_agents_play_whole_hands_deterministically(seed):
+    hands = deal(np.random.default_rng(seed))
+    state = play_hand(hands, seed % 4, [HeuristicAgent()] * 4)
+    assert sum(hand_points(state)) == (14 if state.cricca else 11)
+    assert play_hand(hands, seed % 4, [HeuristicAgent()] * 4) == state
