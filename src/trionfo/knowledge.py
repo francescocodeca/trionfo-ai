@@ -5,6 +5,7 @@ from itertools import combinations
 from trionfo.cards import (
     CARD_POINTS,
     HAND_SIZE,
+    NUM_CARDS,
     NUM_PLAYERS,
     NUM_STRENGTHS,
     NUM_SUITS,
@@ -214,3 +215,26 @@ def suit_count_bounds(obs: Observation) -> tuple[list[list[int]], list[list[int]
             low[p][s] += fixed
             high[p][s] += fixed
     return low, high
+
+
+def possible_cards(obs: Observation) -> list[set[int]]:
+    """Return the cards each seat may hold in some split consistent with the observation.
+
+    Unseen cards of a suit that are not known to be in a hand are interchangeable, so a seat may
+    hold any of them exactly when it may hold at least one beyond its known cards of that suit.
+
+    Args:
+        obs: What the observer can see of the hand, with trump chosen.
+
+    Returns:
+        One set of cards per relative seat (0 the observer, 1 next, 2 partner, 3 previous); the
+        observer's set is its own hand.
+    """
+    known = known_cards(obs)
+    _, high = suit_count_bounds(obs)
+    free = set(range(NUM_CARDS)) - seen_cards(obs) - set().union(*known)
+    possible = [set(obs.hand)]
+    for p in range(1, NUM_PLAYERS):
+        fixed = [sum(suit(c) == s for c in known[p]) for s in range(NUM_SUITS)]
+        possible.append(known[p] | {c for c in free if high[p][suit(c)] > fixed[suit(c)]})
+    return possible

@@ -34,6 +34,7 @@ from trionfo.knowledge import (
     known_cards,
     known_voids,
     points_taken,
+    possible_cards,
     seen_cards,
     suit_count_bounds,
     unseen_counts,
@@ -371,5 +372,40 @@ def test_suit_count_bounds_hold_the_truth_and_match_enumeration(seed):
                     fixed = sum(suit(c) == s for c in known[rel])
                     assert low[rel][s] == free_low[rel][s] + fixed
                     assert high[rel][s] == free_high[rel][s] + fixed
+        legal = legal_plays(state)
+        state = play(state, legal[rng.integers(len(legal))])
+
+
+def test_possible_cards_at_the_start_are_all_the_cards_i_do_not_hold():
+    hand = [card(r, "denari") for r in RANK_NAMES]
+    possible = possible_cards(make_obs(hand))
+    assert possible[0] == set(hand)
+    assert possible[1:] == [set(range(10, 40))] * 3
+
+
+def test_possible_cards_keep_the_cricca_cards_with_the_chooser():
+    hand = [card(r, "denari") for r in RANK_NAMES[:9]]
+    obs = make_obs(hand, past_tricks=[FIRST_TRICK], leader=1, chooser=1, cricca=True)
+    possible = possible_cards(obs)
+    assert {TWO, THREE} <= possible[1]
+    assert not {TWO, THREE} & (possible[2] | possible[3])
+
+
+@pytest.mark.parametrize("seed", range(20))
+def test_possible_cards_contain_the_true_hands_and_no_known_void(seed):
+    rng = np.random.default_rng(seed)
+    hands = deal(rng)
+    chooser = seed % NUM_PLAYERS
+    cricca = cricca_suits(tuple(hands[chooser]))
+    trump = cricca[0] if cricca else seed % NUM_SUITS
+    state = choose_trump(new_hand(hands, chooser), trump, bool(cricca))
+    while not all(hand == () for hand in state.hands):
+        seat = to_move(state)
+        obs = observation(state, seat)
+        possible = possible_cards(obs)
+        voids = known_voids(obs)
+        for rel in range(NUM_PLAYERS):
+            assert set(state.hands[(seat + rel) % NUM_PLAYERS]) <= possible[rel]
+            assert not any(suit(c) in voids[rel] for c in possible[rel])
         legal = legal_plays(state)
         state = play(state, legal[rng.integers(len(legal))])
