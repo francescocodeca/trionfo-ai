@@ -171,3 +171,46 @@ def _max_flow(supply: list[int], capacity: list[int], allowed: list[set[int]]) -
             cut += sum(capacity[p] for p in reached)
             best = min(best, cut)
     return best
+
+
+def suit_count_bounds(obs: Observation) -> tuple[list[list[int]], list[list[int]]]:
+    """Return the fewest and the most cards of each suit that each seat can hold.
+
+    The unseen cards not known to be in a hand are split among the other seats, respecting the
+    known voids and the number of cards each seat holds. The bounds are exact: every value between
+    them is reached by some split consistent with the observation.
+
+    Args:
+        obs: What the observer can see of the hand, with trump chosen.
+
+    Returns:
+        Lower and upper bounds, each with one list of four suit counts per relative seat (0 the
+        observer, 1 next, 2 partner, 3 previous); for the observer both are its own counts.
+    """
+    voids = known_voids(obs)
+    known = known_cards(obs)
+    others = range(1, NUM_PLAYERS)
+    played = [0] * NUM_PLAYERS
+    for leader, cards in (*obs.past_tricks, (obs.leader, obs.trick)):
+        for i in range(len(cards)):
+            played[(leader + i) % NUM_PLAYERS] += 1
+    capacity = [0] + [HAND_SIZE - played[p] - len(known[p]) for p in others]
+    supply = unseen_counts(obs)
+    for c in set().union(*known):
+        supply[suit(c)] -= 1
+    allowed = [{p for p in others if s not in voids[p]} for s in range(NUM_SUITS)]
+    total = sum(supply)
+    low = [[0] * NUM_SUITS for _ in range(NUM_PLAYERS)]
+    high = [[0] * NUM_SUITS for _ in range(NUM_PLAYERS)]
+    for s in range(NUM_SUITS):
+        low[0][s] = high[0][s] = sum(suit(c) == s for c in obs.hand)
+        for p in allowed[s]:
+            closed = [a - {p} if t == s else a for t, a in enumerate(allowed)]
+            only_s = [a if t == s else a - {p} for t, a in enumerate(allowed)]
+            low[p][s] = total - _max_flow(supply, capacity, closed)
+            high[p][s] = capacity[p] - (total - _max_flow(supply, capacity, only_s))
+        for p in others:
+            fixed = sum(suit(c) == s for c in known[p])
+            low[p][s] += fixed
+            high[p][s] += fixed
+    return low, high

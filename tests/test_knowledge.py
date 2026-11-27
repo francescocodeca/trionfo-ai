@@ -1,9 +1,19 @@
 """Tests for the deductions a player can make from its own observation."""
 
+from itertools import product
+
 import numpy as np
 import pytest
 
-from trionfo.cards import NUM_PLAYERS, NUM_STRENGTHS, NUM_SUITS, deal, strength, suit
+from trionfo.cards import (
+    NUM_PLAYERS,
+    NUM_STRENGTHS,
+    NUM_SUITS,
+    RANK_NAMES,
+    deal,
+    strength,
+    suit,
+)
 from trionfo.cards import card_from_names as card
 from trionfo.game import (
     CRICCA_STRENGTHS,
@@ -25,6 +35,7 @@ from trionfo.knowledge import (
     known_voids,
     points_taken,
     seen_cards,
+    suit_count_bounds,
     unseen_counts,
 )
 
@@ -298,3 +309,67 @@ def test_max_flow_places_as_many_cards_as_the_constraints_allow(
     supply, capacity, allowed, expected
 ):
     assert _max_flow(supply, capacity, allowed) == expected
+
+
+def test_suit_count_bounds_at_the_start_with_ten_denari_in_hand():
+    low, high = suit_count_bounds(make_obs([card(r, "denari") for r in RANK_NAMES]))
+    assert low == [[10, 0, 0, 0]] + [[0, 0, 0, 0]] * 3
+    assert high == [[10, 0, 0, 0]] + [[0, 10, 10, 10]] * 3
+
+
+def brute_force_bounds(supply, capacity, allowed):
+    """Return min and max of each (seat, suit) count over every split, by enumeration."""
+    seats = range(1, NUM_PLAYERS)
+    rows = [
+        [
+            x
+            for x in product(*(range(capacity[p] + 1) if p in a else [0] for p in seats))
+            if sum(x) == n
+        ]
+        for n, a in zip(supply, allowed, strict=True)
+    ]
+    splits = [
+        t
+        for t in product(*rows)
+        if all(sum(row[i] for row in t) == capacity[p] for i, p in enumerate(seats))
+    ]
+    low = [[min(t[s][i] for t in splits) for s in range(NUM_SUITS)] for i in range(len(seats))]
+    high = [[max(t[s][i] for t in splits) for s in range(NUM_SUITS)] for i in range(len(seats))]
+    return [[0] * NUM_SUITS, *low], [[0] * NUM_SUITS, *high]
+
+
+@pytest.mark.parametrize("seed", range(20))
+def test_suit_count_bounds_hold_the_truth_and_match_enumeration(seed):
+    rng = np.random.default_rng(seed)
+    hands = deal(rng)
+    chooser = seed % NUM_PLAYERS
+    cricca = cricca_suits(tuple(hands[chooser]))
+    trump = cricca[0] if cricca else seed % NUM_SUITS
+    state = choose_trump(new_hand(hands, chooser), trump, bool(cricca))
+    while not all(hand == () for hand in state.hands):
+        seat = to_move(state)
+        obs = observation(state, seat)
+        low, high = suit_count_bounds(obs)
+        for rel in range(NUM_PLAYERS):
+            held = state.hands[(seat + rel) % NUM_PLAYERS]
+            for s in range(NUM_SUITS):
+                assert low[rel][s] <= sum(suit(c) == s for c in held) <= high[rel][s]
+        if len(obs.past_tricks) >= 5:
+            known = known_cards(obs)
+            voids = known_voids(obs)
+            supply = unseen_counts(obs)
+            for c in set().union(*known):
+                supply[suit(c)] -= 1
+            others = range(1, NUM_PLAYERS)
+            capacity = [0] + [
+                len(state.hands[(seat + p) % NUM_PLAYERS]) - len(known[p]) for p in others
+            ]
+            allowed = [{p for p in others if s not in voids[p]} for s in range(NUM_SUITS)]
+            free_low, free_high = brute_force_bounds(supply, capacity, allowed)
+            for rel in range(1, NUM_PLAYERS):
+                for s in range(NUM_SUITS):
+                    fixed = sum(suit(c) == s for c in known[rel])
+                    assert low[rel][s] == free_low[rel][s] + fixed
+                    assert high[rel][s] == free_high[rel][s] + fixed
+        legal = legal_plays(state)
+        state = play(state, legal[rng.integers(len(legal))])
