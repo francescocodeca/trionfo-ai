@@ -5,7 +5,7 @@ import pytest
 
 from trionfo.cards import NUM_CARDS, NUM_STRENGTHS, NUM_SUITS
 from trionfo.cards import card_from_names as card
-from trionfo.encoding import cards_vector, relative_card
+from trionfo.encoding import cards_vector, relative_card, relative_suit
 
 
 @pytest.mark.parametrize("trump", range(NUM_SUITS))
@@ -47,3 +47,17 @@ def test_cards_vector_of_no_cards_is_all_zeros():
 @pytest.mark.parametrize("trump", range(NUM_SUITS))
 def test_cards_vector_of_the_whole_deck_is_all_ones(trump):
     assert cards_vector(set(range(NUM_CARDS)), trump).all()
+
+
+@pytest.mark.parametrize(
+    ("trump", "expected"),
+    [
+        # Position of denari, coppe, spade, bastoni for each trump.
+        (0, [0, 1, 2, 3]),
+        (1, [1, 0, 2, 3]),
+        (2, [1, 2, 0, 3]),
+        (3, [1, 2, 3, 0]),
+    ],
+)
+def test_relative_suit_puts_trump_first_and_keeps_the_other_order(trump, expected):
+    assert [relative_suit(s, trump) for s in range(NUM_SUITS)] == expected

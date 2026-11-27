@@ -7,6 +7,19 @@ import numpy as np
 from trionfo.cards import NUM_CARDS, NUM_STRENGTHS, strength, suit
 
 
+def relative_suit(s: int, trump: int) -> int:
+    """Return the position of a suit when suits are reordered with trump first.
+
+    Args:
+        s: Suit in 0..3.
+        trump: Trump suit in 0..3.
+
+    Returns:
+        0 for trump; the other suits keep their usual order in 1..3.
+    """
+    return 0 if s == trump else s + (s < trump)
+
+
 def relative_card(card: int, trump: int) -> int:
     """Return the index of a card when suits are reordered with trump first.
 
@@ -19,9 +32,7 @@ def relative_card(card: int, trump: int) -> int:
     Returns:
         The card's index in 0..39 in the reordered deck.
     """
-    s = suit(card)
-    relative_suit = 0 if s == trump else s + (s < trump)
-    return NUM_STRENGTHS * relative_suit + strength(card)
+    return NUM_STRENGTHS * relative_suit(suit(card), trump) + strength(card)
 
 
 def cards_vector(cards: Iterable[int], trump: int) -> np.ndarray:
