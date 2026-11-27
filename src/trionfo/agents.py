@@ -4,8 +4,12 @@ from typing import Protocol
 
 import numpy as np
 
-from trionfo.cards import NUM_SUITS, strength, suit
-from trionfo.game import Observation, cricca_suits
+from trionfo.cards import CARD_POINTS, NUM_SUITS, strength, suit
+from trionfo.game import ACE_STRENGTH, Observation, cricca_suits
+from trionfo.knowledge import is_master
+
+# Strength of the 3, the highest card of every suit; the 2 is just below it.
+THREE_STRENGTH = 9
 
 
 class Agent(Protocol):
@@ -109,3 +113,38 @@ def fixed_trump_choice(hand: tuple[int, ...]) -> tuple[int, bool]:
     if cricche:
         return max(cricche, key=preference), True
     return max(range(NUM_SUITS), key=preference), False
+
+
+def heuristic_lead(obs: Observation, legal: list[int]) -> int:
+    """Return the card the heuristic agent leads when it opens a trick.
+
+    Rules in order: lead a master Ace outside trump; with the 3 and the 2 of a suit outside trump,
+    lead the 3; lead the lowest card of the shortest suit outside trump that has at most two cards
+    and no points, to void it; otherwise lead the cheapest card, outside trump if possible.
+
+    Args:
+        obs: What the agent can see of the hand, with an empty current trick.
+        legal: The playable cards, as returned by ``legal_plays``.
+
+    Returns:
+        One of the cards in ``legal``.
+    """
+    held = set(legal)
+    side = [c for c in legal if suit(c) != obs.trump]
+    for c in side:
+        if strength(c) == ACE_STRENGTH and is_master(c, obs):
+            return c
+    for c in side:
+        if strength(c) == THREE_STRENGTH and c - 1 in held:
+            return c
+    by_suit: dict[int, list[int]] = {}
+    for c in side:
+        by_suit.setdefault(suit(c), []).append(c)
+    short = [
+        cards
+        for cards in by_suit.values()
+        if len(cards) <= 2 and all(CARD_POINTS[strength(c)] == 0 for c in cards)
+    ]
+    if short:
+        return min(short, key=len)[0]
+    return min(legal, key=lambda c: (suit(c) == obs.trump, CARD_POINTS[strength(c)], strength(c)))
