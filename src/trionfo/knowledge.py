@@ -1,6 +1,6 @@
 """What a player can deduce with certainty from its own observation."""
 
-from trionfo.cards import NUM_STRENGTHS, strength, suit
+from trionfo.cards import NUM_PLAYERS, NUM_STRENGTHS, strength, suit
 from trionfo.game import Observation
 
 
@@ -36,3 +36,27 @@ def is_master(card: int, obs: Observation) -> bool:
     seen = seen_cards(obs)
     base = NUM_STRENGTHS * suit(card)
     return all(base + f in seen for f in range(strength(card) + 1, NUM_STRENGTHS))
+
+
+def known_voids(obs: Observation) -> list[set[int]]:
+    """Return the suits each seat has shown it no longer holds.
+
+    A seat that does not follow the lead suit has no card of that suit left, since following is
+    compulsory. The deduction is certain but not complete: a seat may be void without having
+    shown it yet.
+
+    Args:
+        obs: What the observer can see of the hand.
+
+    Returns:
+        One set of suits per relative seat (0 the observer, 1 left, 2 partner, 3 right).
+    """
+    voids = [set() for _ in range(NUM_PLAYERS)]
+    for leader, cards in (*obs.past_tricks, (obs.leader, obs.trick)):
+        if not cards:
+            continue
+        led = suit(cards[0])
+        for i, c in enumerate(cards[1:], start=1):
+            if suit(c) != led:
+                voids[(leader + i) % NUM_PLAYERS].add(led)
+    return voids

@@ -14,16 +14,16 @@ from trionfo.game import (
     play,
     to_move,
 )
-from trionfo.knowledge import is_master, seen_cards
+from trionfo.knowledge import is_master, known_voids, seen_cards
 
 
-def make_obs(hand, trick=(), past_tricks=()):
+def make_obs(hand, trick=(), past_tricks=(), leader=0):
     return Observation(
         hand=tuple(sorted(hand)),
         chooser=0,
         trump=3,
         cricca=False,
-        leader=0,
+        leader=leader,
         trick=tuple(trick),
         past_tricks=tuple(past_tricks),
     )
@@ -85,5 +85,40 @@ def test_is_master_matches_the_complete_state(seed):
         for c in obs.hand + obs.trick:
             truth = not any(suit(x) == suit(c) and strength(x) > strength(c) for x in others)
             assert is_master(c, obs) == truth
+        legal = legal_plays(state)
+        state = play(state, legal[rng.integers(len(legal))])
+
+
+def test_known_voids_is_empty_before_any_card():
+    assert known_voids(make_obs([card("4", "denari")])) == [set(), set(), set(), set()]
+
+
+def test_known_voids_marks_who_did_not_follow_in_a_past_trick():
+    cards = (card("4", "coppe"), card("Re", "coppe"), card("5", "spade"), card("3", "coppe"))
+    obs = make_obs([], past_tricks=[(1, cards)])
+    assert known_voids(obs) == [set(), set(), set(), {1}]
+
+
+def test_known_voids_uses_the_current_trick_and_never_marks_the_leader():
+    trick = [card("Asso", "denari"), card("6", "bastoni")]
+    obs = make_obs([], trick=trick, leader=2)
+    assert known_voids(obs) == [set(), set(), set(), {0}]
+
+
+def test_known_voids_marks_a_trump_lead_not_followed():
+    cards = (card("4", "bastoni"), card("5", "bastoni"), card("7", "coppe"), card("Asso", "spade"))
+    obs = make_obs([], past_tricks=[(0, cards)])
+    assert known_voids(obs) == [set(), set(), {3}, {3}]
+
+
+@pytest.mark.parametrize("seed", range(20))
+def test_known_voids_are_true_in_the_complete_state(seed):
+    rng = np.random.default_rng(seed)
+    state = choose_trump(new_hand(deal(rng), seed % 4), seed % NUM_SUITS, False)
+    while not all(hand == () for hand in state.hands):
+        seat = to_move(state)
+        for rel, suits in enumerate(known_voids(observation(state, seat))):
+            hand = state.hands[(seat + rel) % NUM_PLAYERS]
+            assert not any(suit(c) in suits for c in hand)
         legal = legal_plays(state)
         state = play(state, legal[rng.integers(len(legal))])
