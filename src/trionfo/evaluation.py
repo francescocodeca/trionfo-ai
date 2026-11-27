@@ -7,6 +7,9 @@ from trionfo.cards import NUM_PLAYERS, deal
 from trionfo.game import hand_points
 from trionfo.play import play_hand
 
+# Two-sided 95% quantile of the standard normal distribution.
+Z_95 = 1.96
+
 
 def duplicate_differences(
     agent_a: Agent, agent_b: Agent, n_deals: int, rng: np.random.Generator
@@ -35,3 +38,24 @@ def duplicate_differences(
         second = hand_points(play_hand(hands, chooser, [agent_b, agent_a] * 2))
         diffs[i] = ((first[0] - first[1]) + (second[1] - second[0])) / 2
     return diffs
+
+
+def mean_confidence_interval(x: np.ndarray, z: float = Z_95) -> tuple[float, float]:
+    """Return the sample mean and the half-width of its normal confidence interval.
+
+    The interval is mean ± z * s / sqrt(n), with s the sample standard deviation. It relies on the
+    central limit theorem, so the samples must be independent and n large (hundreds or more).
+
+    Args:
+        x: Independent samples, such as the differences per deal.
+        z: Quantile of the standard normal; 1.96 gives a 95% interval.
+
+    Returns:
+        The mean and the half-width of the interval.
+
+    Raises:
+        ValueError: If there are fewer than two samples.
+    """
+    if len(x) < 2:
+        raise ValueError(f"need at least two samples, got {len(x)}")
+    return float(np.mean(x)), float(z * np.std(x, ddof=1) / np.sqrt(len(x)))
