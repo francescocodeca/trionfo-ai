@@ -12,9 +12,17 @@ from trionfo.game import (
     new_hand,
     observation,
     play,
+    team_thirds,
     to_move,
 )
-from trionfo.knowledge import current_winner, is_master, known_voids, seen_cards, unseen_counts
+from trionfo.knowledge import (
+    current_winner,
+    is_master,
+    known_voids,
+    points_taken,
+    seen_cards,
+    unseen_counts,
+)
 
 
 def make_obs(hand, trick=(), past_tricks=(), leader=0):
@@ -178,3 +186,38 @@ def test_current_winner_agrees_with_the_engine_when_the_last_card_does_not_win(s
                     assert (next_leader - seat) % NUM_PLAYERS == winner
         legal = legal_plays(state)
         state = play(state, legal[rng.integers(len(legal))])
+
+
+@pytest.mark.parametrize(
+    ("past", "expected"),
+    [
+        # No completed trick yet.
+        ([], (0, 0)),
+        # Seat 1 leads denari, the 3 of trump wins it for seat 3: Asso 3 + Re 1 + 3 1 = 5.
+        ([(1, (("Asso", "denari"), ("Re", "denari"), ("3", "bastoni"), ("4", "denari")))], (0, 5)),
+        # Then seat 3 leads coppe and the 2 of coppe wins it for seat 0: Fante 1 + 2 1 = 2.
+        (
+            [
+                (1, (("Asso", "denari"), ("Re", "denari"), ("3", "bastoni"), ("4", "denari"))),
+                (3, (("Fante", "coppe"), ("2", "coppe"), ("5", "coppe"), ("6", "spade"))),
+            ],
+            (2, 5),
+        ),
+    ],
+)
+def test_points_taken_gives_card_thirds_to_the_winners_team(past, expected):
+    past_tricks = [(leader, tuple(card(*c) for c in cards)) for leader, cards in past]
+    assert points_taken(make_obs([], past_tricks=past_tricks)) == expected
+
+
+@pytest.mark.parametrize("seed", range(20))
+def test_points_taken_at_the_end_match_the_engine_for_every_seat(seed):
+    rng = np.random.default_rng(seed)
+    state = choose_trump(new_hand(deal(rng), seed % 4), seed % NUM_SUITS, False)
+    while not all(hand == () for hand in state.hands):
+        legal = legal_plays(state)
+        state = play(state, legal[rng.integers(len(legal))])
+    thirds = team_thirds(state)
+    for seat in range(NUM_PLAYERS):
+        mine, theirs = points_taken(observation(state, seat))
+        assert (mine, theirs) == (thirds[seat % 2], thirds[1 - seat % 2])

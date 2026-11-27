@@ -1,7 +1,15 @@
 """What a player can deduce with certainty from its own observation."""
 
-from trionfo.cards import NUM_PLAYERS, NUM_STRENGTHS, NUM_SUITS, strength, suit
-from trionfo.game import Observation
+from trionfo.cards import (
+    CARD_POINTS,
+    HAND_SIZE,
+    NUM_PLAYERS,
+    NUM_STRENGTHS,
+    NUM_SUITS,
+    strength,
+    suit,
+)
+from trionfo.game import LAST_TRICK_THIRDS, Observation
 from trionfo.rules import trick_winner
 
 
@@ -92,3 +100,23 @@ def current_winner(obs: Observation) -> tuple[int, int]:
     """
     position = trick_winner(list(obs.trick), obs.trump)
     return (obs.leader + position) % NUM_PLAYERS, obs.trick[position]
+
+
+def points_taken(obs: Observation) -> tuple[int, int]:
+    """Return the thirds of a point taken so far by the observer's team and by the other team.
+
+    Only completed tricks count; the last-trick bonus is added once all ten tricks are complete.
+
+    Args:
+        obs: What the observer can see of the hand, with trump chosen.
+
+    Returns:
+        Thirds of the observer's team (relative seats 0 and 2) and of the other team.
+    """
+    thirds = [0, 0]
+    for leader, cards in obs.past_tricks:
+        winner = (leader + trick_winner(list(cards), obs.trump)) % NUM_PLAYERS
+        thirds[winner % 2] += sum(CARD_POINTS[strength(c)] for c in cards)
+    if len(obs.past_tricks) == HAND_SIZE:
+        thirds[winner % 2] += LAST_TRICK_THIRDS
+    return thirds[0], thirds[1]
