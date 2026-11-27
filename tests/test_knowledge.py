@@ -1,11 +1,12 @@
 """Tests for the deductions a player can make from its own observation."""
 
-from itertools import product
+from itertools import combinations, product
 
 import numpy as np
 import pytest
 
 from trionfo.cards import (
+    NUM_CARDS,
     NUM_PLAYERS,
     NUM_STRENGTHS,
     NUM_SUITS,
@@ -37,8 +38,10 @@ from trionfo.knowledge import (
     possible_cards,
     seen_cards,
     suit_count_bounds,
+    trick_is_safe,
     unseen_counts,
 )
+from trionfo.rules import legal_cards, trick_winner
 
 
 def make_obs(hand, trick=(), past_tricks=(), leader=0, chooser=0, cricca=False):
@@ -407,5 +410,71 @@ def test_possible_cards_contain_the_true_hands_and_no_known_void(seed):
         for rel in range(NUM_PLAYERS):
             assert set(state.hands[(seat + rel) % NUM_PLAYERS]) <= possible[rel]
             assert not any(suit(c) in voids[rel] for c in possible[rel])
+        legal = legal_plays(state)
+        state = play(state, legal[rng.integers(len(legal))])
+
+
+@pytest.mark.parametrize(
+    ("trick", "expected"),
+    [
+        # I lead: no card is winning yet.
+        ([], False),
+        # Partner leads the 3 of trump: nothing can beat it.
+        ([("3", "bastoni"), ("4", "bastoni")], True),
+        # Partner leads the 3 of coppe: seat 1 may be void in coppe and cut.
+        ([("3", "coppe"), ("4", "coppe")], False),
+        # Partner leads the Asso of coppe: the 2 and 3 of coppe are unseen.
+        ([("Asso", "coppe"), ("4", "coppe")], False),
+        # I play last: whatever wins now wins the trick.
+        ([("4", "coppe"), ("5", "coppe"), ("Re", "spade")], True),
+    ],
+)
+def test_trick_is_safe_at_the_first_trick(trick, expected):
+    hand = [card(r, "denari") for r in RANK_NAMES]
+    leader = (NUM_PLAYERS - len(trick)) % NUM_PLAYERS
+    obs = make_obs(hand, trick=[card(*c) for c in trick], leader=leader)
+    assert trick_is_safe(obs) == expected
+
+
+def brute_force_safe(obs, sizes):
+    """Return whether no player after the observer can beat the trick in any split."""
+    known = known_cards(obs)
+    voids = known_voids(obs)
+    free = set(range(NUM_CARDS)) - seen_cards(obs) - set().union(*known)
+    n1, n2, _ = (sizes[p] - len(known[p]) for p in range(1, NUM_PLAYERS))
+    for first in combinations(sorted(free), n1):
+        rest = sorted(free - set(first))
+        for second in combinations(rest, n2):
+            third = set(rest) - set(second)
+            hands = [set(), known[1] | set(first), known[2] | set(second), known[3] | third]
+            if any(suit(c) in voids[p] for p in range(NUM_PLAYERS) for c in hands[p]):
+                continue
+            for p in range(1, NUM_PLAYERS - len(obs.trick)):
+                for c in legal_cards(sorted(hands[p]), list(obs.trick)):
+                    if trick_winner([*obs.trick, c], obs.trump) == len(obs.trick):
+                        return False
+    return True
+
+
+@pytest.mark.parametrize("seed", range(20))
+def test_trick_is_safe_holds_in_the_true_hands_and_matches_enumeration(seed):
+    rng = np.random.default_rng(seed)
+    hands = deal(rng)
+    chooser = seed % NUM_PLAYERS
+    cricca = cricca_suits(tuple(hands[chooser]))
+    trump = cricca[0] if cricca else seed % NUM_SUITS
+    state = choose_trump(new_hand(hands, chooser), trump, bool(cricca))
+    while not all(hand == () for hand in state.hands):
+        seat = to_move(state)
+        obs = observation(state, seat)
+        safe = trick_is_safe(obs)
+        if safe:
+            for p in range(1, NUM_PLAYERS - len(obs.trick)):
+                held = list(state.hands[(seat + p) % NUM_PLAYERS])
+                for c in legal_cards(held, list(obs.trick)):
+                    assert trick_winner([*obs.trick, c], obs.trump) != len(obs.trick)
+        if obs.trick and len(obs.past_tricks) >= 6:
+            sizes = [len(state.hands[(seat + p) % NUM_PLAYERS]) for p in range(NUM_PLAYERS)]
+            assert safe == brute_force_safe(obs, sizes)
         legal = legal_plays(state)
         state = play(state, legal[rng.integers(len(legal))])

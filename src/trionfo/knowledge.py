@@ -238,3 +238,29 @@ def possible_cards(obs: Observation) -> list[set[int]]:
         fixed = [sum(suit(c) == s for c in known[p]) for s in range(NUM_SUITS)]
         possible.append(known[p] | {c for c in free if high[p][suit(c)] > fixed[suit(c)]})
     return possible
+
+
+def trick_is_safe(obs: Observation) -> bool:
+    """Return whether the card winning the current trick is sure to win it.
+
+    The players after the observer cannot beat it in any split consistent with the observation:
+    none may hold a higher card of the led suit, nor a high enough trump while possibly void in
+    the led suit. The observer's own card is left out, since it is the choice being made.
+
+    Args:
+        obs: What the observer can see of the hand, with trump chosen.
+
+    Returns:
+        False when the observer leads; True when the observer plays last.
+    """
+    if not obs.trick:
+        return False
+    led = suit(obs.trick[0])
+    possible = possible_cards(obs)
+    low, _ = suit_count_bounds(obs)
+    for p in range(1, NUM_PLAYERS - len(obs.trick)):
+        for c in possible[p]:
+            playable = suit(c) == led or (suit(c) == obs.trump and low[p][led] == 0)
+            if playable and trick_winner([*obs.trick, c], obs.trump) == len(obs.trick):
+                return False
+    return True
