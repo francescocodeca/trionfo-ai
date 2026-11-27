@@ -3,11 +3,13 @@
 import numpy as np
 import pytest
 
-from trionfo.cards import NUM_PLAYERS, NUM_SUITS, deal, strength, suit
+from trionfo.cards import NUM_PLAYERS, NUM_STRENGTHS, NUM_SUITS, deal, strength, suit
 from trionfo.cards import card_from_names as card
 from trionfo.game import (
+    CRICCA_STRENGTHS,
     Observation,
     choose_trump,
+    cricca_suits,
     legal_plays,
     new_hand,
     observation,
@@ -18,6 +20,7 @@ from trionfo.game import (
 from trionfo.knowledge import (
     current_winner,
     is_master,
+    known_cards,
     known_voids,
     points_taken,
     seen_cards,
@@ -25,12 +28,12 @@ from trionfo.knowledge import (
 )
 
 
-def make_obs(hand, trick=(), past_tricks=(), leader=0):
+def make_obs(hand, trick=(), past_tricks=(), leader=0, chooser=0, cricca=False):
     return Observation(
         hand=tuple(sorted(hand)),
-        chooser=0,
+        chooser=chooser,
         trump=3,
-        cricca=False,
+        cricca=cricca,
         leader=leader,
         trick=tuple(trick),
         past_tricks=tuple(past_tricks),
@@ -221,3 +224,50 @@ def test_points_taken_at_the_end_match_the_engine_for_every_seat(seed):
     for seat in range(NUM_PLAYERS):
         mine, theirs = points_taken(observation(state, seat))
         assert (mine, theirs) == (thirds[seat % 2], thirds[1 - seat % 2])
+
+
+ACE, TWO, THREE = card("Asso", "bastoni"), card("2", "bastoni"), card("3", "bastoni")
+FIRST_TRICK = (1, (ACE, card("4", "bastoni"), card("5", "bastoni"), card("6", "bastoni")))
+
+
+@pytest.mark.parametrize(
+    ("trick", "chooser", "cricca", "expected"),
+    [
+        # Seat 1 declared and led the Ace: its 2 and 3 of trump are still in its hand.
+        ([], 1, True, [set(), {TWO, THREE}, set(), set()]),
+        # Seat 1 has now led the 3 of trump too: only the 2 is left.
+        ([THREE], 1, True, [set(), {TWO}, set(), set()]),
+        # Same cards, no cricca declared: nothing is known.
+        ([], 1, False, [set(), set(), set(), set()]),
+    ],
+)
+def test_known_cards_places_the_cricca_cards_not_played_yet(trick, chooser, cricca, expected):
+    obs = make_obs(
+        [], trick=trick, past_tricks=[FIRST_TRICK], leader=1, chooser=chooser, cricca=cricca
+    )
+    assert known_cards(obs) == expected
+
+
+def test_known_cards_is_empty_when_the_observer_declared_the_cricca():
+    assert known_cards(make_obs([ACE, TWO, THREE], cricca=True)) == [set()] * NUM_PLAYERS
+
+
+@pytest.mark.parametrize("seed", range(20))
+def test_known_cards_match_the_complete_state_after_a_cricca(seed):
+    rng = np.random.default_rng(seed)
+    chooser = seed % NUM_PLAYERS
+    hands = deal(rng)
+    while not cricca_suits(tuple(hands[chooser])):
+        hands = deal(rng)
+    trump = cricca_suits(tuple(hands[chooser]))[0]
+    cricca_cards = {NUM_STRENGTHS * trump + f for f in CRICCA_STRENGTHS}
+    state = choose_trump(new_hand(hands, chooser), trump, True)
+    while not all(hand == () for hand in state.hands):
+        seat = to_move(state)
+        known = known_cards(observation(state, seat))
+        for rel in range(NUM_PLAYERS):
+            other = (seat + rel) % NUM_PLAYERS
+            in_hand = cricca_cards & set(state.hands[other])
+            assert known[rel] == (in_hand if other == chooser and rel != 0 else set())
+        legal = legal_plays(state)
+        state = play(state, legal[rng.integers(len(legal))])

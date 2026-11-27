@@ -9,7 +9,7 @@ from trionfo.cards import (
     strength,
     suit,
 )
-from trionfo.game import LAST_TRICK_THIRDS, Observation
+from trionfo.game import CRICCA_STRENGTHS, LAST_TRICK_THIRDS, Observation
 from trionfo.rules import trick_winner
 
 
@@ -69,6 +69,29 @@ def known_voids(obs: Observation) -> list[set[int]]:
             if suit(c) != led:
                 voids[(leader + i) % NUM_PLAYERS].add(led)
     return voids
+
+
+def known_cards(obs: Observation) -> list[set[int]]:
+    """Return the cards the observer knows to be in each seat's hand.
+
+    A declared cricca shows that the chooser held the Ace, 2 and 3 of trump, so those not played
+    yet are still in the chooser's hand. The deduction is certain but not complete.
+
+    Args:
+        obs: What the observer can see of the hand, with trump chosen.
+
+    Returns:
+        One set of cards per relative seat (0 the observer, 1 next, 2 partner, 3 previous); the
+        observer's own set is always empty, since its hand is given separately.
+    """
+    known = [set() for _ in range(NUM_PLAYERS)]
+    if obs.cricca:
+        seen = seen_cards(obs)
+        for f in CRICCA_STRENGTHS:
+            c = NUM_STRENGTHS * obs.trump + f
+            if c not in seen:
+                known[obs.chooser].add(c)
+    return known
 
 
 def unseen_counts(obs: Observation) -> list[int]:
