@@ -1,5 +1,6 @@
 """What a player can deduce with certainty from its own observation."""
 
+from collections.abc import Iterable
 from itertools import combinations
 
 from trionfo.cards import (
@@ -240,6 +241,36 @@ def possible_cards(obs: Observation) -> list[set[int]]:
     return possible
 
 
+def _can_beat(
+    trick: tuple[int, ...],
+    trump: int,
+    seats: Iterable[int],
+    possible: list[set[int]],
+    low: list[list[int]],
+) -> bool:
+    """Return whether one of the given seats might beat the card winning a trick.
+
+    A seat can play a card of the led suit, or a trump if it may be void in the led suit.
+
+    Args:
+        trick: Cards on the trick, in play order, at least one.
+        trump: Trump suit in 0..3.
+        seats: Relative seats still to play, each checked on its own.
+        possible: Cards each relative seat may hold, from possible_cards.
+        low: Fewest cards of each suit each relative seat holds, from suit_count_bounds.
+
+    Returns:
+        True if some seat may hold a playable card that would win the trick.
+    """
+    led = suit(trick[0])
+    for p in seats:
+        for c in possible[p]:
+            playable = suit(c) == led or (suit(c) == trump and low[p][led] == 0)
+            if playable and trick_winner([*trick, c], trump) == len(trick):
+                return True
+    return False
+
+
 def trick_is_safe(obs: Observation) -> bool:
     """Return whether the card winning the current trick is sure to win it.
 
@@ -255,12 +286,6 @@ def trick_is_safe(obs: Observation) -> bool:
     """
     if not obs.trick:
         return False
-    led = suit(obs.trick[0])
-    possible = possible_cards(obs)
     low, _ = suit_count_bounds(obs)
-    for p in range(1, NUM_PLAYERS - len(obs.trick)):
-        for c in possible[p]:
-            playable = suit(c) == led or (suit(c) == obs.trump and low[p][led] == 0)
-            if playable and trick_winner([*obs.trick, c], obs.trump) == len(obs.trick):
-                return False
-    return True
+    later = range(1, NUM_PLAYERS - len(obs.trick))
+    return not _can_beat(obs.trick, obs.trump, later, possible_cards(obs), low)
