@@ -3,10 +3,12 @@
 import numpy as np
 import pytest
 
-from trionfo.cards import NUM_CARDS, NUM_PLAYERS, NUM_STRENGTHS, NUM_SUITS, deal
+from trionfo.cards import HAND_SIZE, NUM_CARDS, NUM_PLAYERS, NUM_STRENGTHS, NUM_SUITS, deal
 from trionfo.cards import card_from_names as card
 from trionfo.encoding import (
+    NUM_ACTION_FEATURES,
     STATE_SIZE,
+    action_features,
     cards_vector,
     encode_action,
     encode_state,
@@ -22,6 +24,7 @@ from trionfo.game import (
     play,
     to_move,
 )
+from trionfo.rules import trick_winner
 
 
 @pytest.mark.parametrize("trump", range(NUM_SUITS))
@@ -157,3 +160,106 @@ def test_encode_action_is_one_hot_at_the_reordered_index(trump):
         assert v.shape == (NUM_CARDS,)
         assert v.dtype == np.float32
         assert np.flatnonzero(v).tolist() == [relative_card(c, trump)]
+
+
+def test_action_features_last_to_play_with_the_partner_winning():
+    # Trump bastoni, first trick led by seat 1; the partner wins with the Re of coppe.
+    b = "bastoni"
+    hand = [card("Asso", "coppe"), card("6", "coppe"), card("3", b), card("2", b), card("4", b)]
+    hand += [card("3", "denari"), card("4", "denari"), card("5", "denari")]
+    hand += [card("4", "spade"), card("5", "spade")]
+    trick = (card("4", "coppe"), card("Re", "coppe"), card("5", "coppe"))
+    obs = Observation(tuple(sorted(hand)), 1, 3, False, 1, trick, ())
+    x = action_features(obs, [card("Asso", "coppe"), card("6", "coppe")])
+    expected = [
+        # The Ace takes the trick from the partner: safe, since nobody plays after it.
+        [1, 1, 1, 0, 4 / 15, 4 / 15, 0, 1, 0, 0.2, 0.1, 0, 0],
+        # The 6 leaves the Re winning: the trick is still ours and safe.
+        [0, 1, 0, 0, 0, 1 / 15, 0, 0, 0, 0.5, 0.1, 0, 0],
+    ]
+    np.testing.assert_allclose(x, expected, atol=1e-6)
+
+
+def test_action_features_second_to_play_void_in_the_led_suit():
+    # Trump bastoni, seat 3 leads the Asso of denari; I have no denari.
+    b = "bastoni"
+    hand = [card("3", b), card("4", b), card("Re", "coppe"), card("5", "coppe")]
+    hand += [card("6", "coppe"), card("4", "spade"), card("5", "spade"), card("6", "spade")]
+    hand += [card("7", "spade"), card("Fante", "spade")]
+    obs = Observation(tuple(sorted(hand)), 3, 3, False, 3, (card("Asso", "denari"),), ())
+    x = action_features(obs, [card("3", b), card("4", b), card("Re", "coppe")])
+    expected = [
+        # Cutting with the 3 of trump: nobody can beat it.
+        [1, 1, 0, 1, 4 / 15, 4 / 15, 1, 1 / 3, 1, 0, 0.1, 0, 0],
+        # Cutting with the 4: seat 1, still to play, may overcut.
+        [1, 0, 0, 1, 3 / 15, 0, 1, 0, 0, 0.8, 0.1, 0, 0],
+        # Discarding the Re: the trick stays with seat 3.
+        [0, 0, 0, 0, 0, 0, 0, 1 / 3, 0, 0.3, 0.2, 0, 0],
+    ]
+    np.testing.assert_allclose(x, expected, atol=1e-6)
+
+
+def test_action_features_leading_after_two_shown_voids():
+    # Trump bastoni; I won two tricks: seat 1 showed no coppe, the partner no spade.
+    b = "bastoni"
+    hand = [card("3", b), card("2", b), card("Asso", "coppe"), card("6", "coppe")]
+    hand += [card("Asso", "spade"), card("6", "spade"), card("3", "denari"), card("6", "denari")]
+    first = (card("3", "coppe"), card("4", "denari"), card("4", "coppe"), card("5", "coppe"))
+    second = (card("3", "spade"), card("4", "spade"), card("5", "denari"), card("5", "spade"))
+    obs = Observation(tuple(sorted(hand)), 0, 3, False, 0, (), ((0, first), (0, second)))
+    x = action_features(obs, [card("3", b), card("Asso", "coppe"), card("Asso", "spade")])
+    expected = [
+        # The 3 of trump cannot be beaten.
+        [1, 1, 0, 0, 1 / 15, 1 / 15, 1, 1 / 3, 1, 0, 0.1, 0, 0],
+        # Coppe: seat 1 may cut, and the 2 of coppe is still out.
+        [1, 0, 0, 0, 3 / 15, 0, 0, 1, 0, 0.1, 0.1, 1, 0],
+        # Spade: the partner holds none.
+        [1, 0, 0, 0, 3 / 15, 0, 0, 1, 0, 0.1, 0.1, 0, 1],
+    ]
+    np.testing.assert_allclose(x, expected, atol=1e-6)
+
+
+def test_action_features_safe_when_only_the_partner_could_beat_my_card():
+    # Trump bastoni; I won two tricks of bastoni, on which seats 3 and then 1 showed none.
+    b = "bastoni"
+    hand = [card("2", b), card("Cavallo", b), card("Asso", "coppe"), card("4", "coppe")]
+    hand += [card("4", "spade"), card("5", "spade"), card("7", "denari"), card("Re", "denari")]
+    first = (card("7", b), card("4", b), card("5", b), card("4", "denari"))
+    second = (card("Fante", b), card("5", "denari"), card("6", b), card("6", "denari"))
+    obs = Observation(tuple(sorted(hand)), 0, 3, False, 0, (), ((0, first), (0, second)))
+    x = action_features(obs, [card("2", b)])
+    # Only the partner may still hold the 3 of bastoni, so the trick is ours anyway.
+    np.testing.assert_allclose(x, [[1, 1, 0, 0, 1 / 15, 1 / 15, 1, 1 / 3, 0, 0.1, 0.1, 1, 0]])
+
+
+def test_action_features_of_no_cards_has_the_right_shape():
+    obs = Observation((card("4", "denari"),), 0, 0, False, 0, (), ())
+    assert action_features(obs, []).shape == (0, NUM_ACTION_FEATURES)
+
+
+@pytest.mark.parametrize("seed", range(20))
+def test_action_features_safe_tricks_are_won_by_our_team(seed):
+    rng = np.random.default_rng(seed)
+    trump = seed % NUM_SUITS
+    state = choose_trump(new_hand(deal(rng), seed % NUM_PLAYERS), trump, False)
+    sure = []
+    while not all(hand == () for hand in state.hands):
+        seat = to_move(state)
+        legal = legal_plays(state)
+        obs = observation(state, seat)
+        x = action_features(obs, legal)
+        assert x.shape == (len(legal), NUM_ACTION_FEATURES)
+        assert x.dtype == np.float32
+        assert ((x >= 0) & (x <= 1)).all()
+        if len(obs.past_tricks) == HAND_SIZE - 1:
+            # The last-trick bonus alone is 3 of the 15 thirds.
+            assert (x[:, 4] >= x[:, 0] * 3 / 15 - 1e-6).all()
+        i = rng.integers(len(legal))
+        if x[i, 1]:
+            sure.append(seat)
+        state = play(state, legal[i])
+        if not state.trick:
+            leader, cards = state.past_tricks[-1]
+            winner = (leader + trick_winner(list(cards), trump)) % NUM_PLAYERS
+            assert all((winner - s) % 2 == 0 for s in sure)
+            sure = []

@@ -1,11 +1,12 @@
 """Numeric encoding of a player's observation and actions for the value model."""
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 
 import numpy as np
 
 from trionfo.cards import (
     CARD_POINTS,
+    HAND_SIZE,
     NUM_CARDS,
     NUM_PLAYERS,
     NUM_STRENGTHS,
@@ -15,19 +16,26 @@ from trionfo.cards import (
 )
 from trionfo.game import LAST_TRICK_THIRDS, Observation
 from trionfo.knowledge import (
+    can_beat,
     current_winner,
     is_master,
     points_taken,
     possible_cards,
+    seen_cards,
     suit_count_bounds,
     trick_is_safe,
     unseen_counts,
 )
+from trionfo.rules import trick_winner
 
 # Thirds of a point in a whole hand: card points plus the last-trick bonus (35).
 TOTAL_THIRDS = NUM_SUITS * sum(CARD_POINTS) + LAST_TRICK_THIRDS
 # Length of the state vector returned by encode_state.
 STATE_SIZE = 520
+# Most thirds a single trick can hold: four Aces plus the last-trick bonus (15).
+MAX_TRICK_THIRDS = NUM_PLAYERS * max(CARD_POINTS) + LAST_TRICK_THIRDS
+# Number of columns returned by action_features.
+NUM_ACTION_FEATURES = 13
 
 
 def relative_suit(s: int, trump: int) -> int:
@@ -138,3 +146,62 @@ def encode_action(card: int, trump: int) -> np.ndarray:
         A float32 array of length 40 with a single 1 at the card's reordered index.
     """
     return cards_vector((card,), trump)
+
+
+def action_features(obs: Observation, cards: Sequence[int]) -> np.ndarray:
+    """Return features that depend on both the state and the card to play, one row per card.
+
+    Columns, all in [0, 1]: (0) the card would win the trick now; (1) the trick would be won by
+    our team and no opponent still to play could beat it; (2) it beats the partner, who was
+    winning; (3) it cuts with trump; (4, 5) thirds on the trick with the card, plus the
+    last-trick bonus, divided by MAX_TRICK_THIRDS, times column 0 and times column 1; (6) it is
+    trump; (7) its thirds, divided by 3; (8) it is a master card; (9) stronger cards of its
+    suit not seen yet, divided by 10; (10) own cards of its suit left after it, divided by 10;
+    (11, 12) leading a suit in which an opponent, or the partner, holds no card.
+
+    Args:
+        obs: What the player to move can see of the hand, with trump chosen.
+        cards: Cards in the player's hand to compute the features for, usually the legal ones.
+
+    Returns:
+        A float32 array of shape (len(cards), NUM_ACTION_FEATURES).
+    """
+    trump, trick = obs.trump, obs.trick
+    possible = possible_cards(obs)
+    low, high = suit_count_bounds(obs)
+    seen = seen_cards(obs)
+    opponents = [p for p in range(1, NUM_PLAYERS - len(trick)) if p % 2 == 1]
+    partner_wins = bool(trick) and current_winner(obs)[0] == 2
+    led = suit(trick[0]) if trick else None
+    on_table = sum(CARD_POINTS[strength(c)] for c in trick)
+    if len(obs.past_tricks) == HAND_SIZE - 1:
+        on_table += LAST_TRICK_THIRDS
+    rows = []
+    for a in cards:
+        s, f = suit(a), strength(a)
+        played = (*trick, a)
+        position = trick_winner(list(played), trump)
+        wins = position == len(trick)
+        ours = (obs.leader + position) % NUM_PLAYERS % 2 == 0
+        safe = ours and not can_beat(played, trump, opponents, possible, low)
+        stake = (on_table + CARD_POINTS[f]) / MAX_TRICK_THIRDS
+        stronger = sum(NUM_STRENGTHS * s + g not in seen for g in range(f + 1, NUM_STRENGTHS))
+        left = sum(suit(c) == s for c in obs.hand) - 1
+        rows.append(
+            [
+                wins,
+                safe,
+                partner_wins and wins,
+                bool(trick) and s == trump and led != trump,
+                stake * wins,
+                stake * safe,
+                s == trump,
+                CARD_POINTS[f] / 3,
+                is_master(a, obs),
+                stronger / NUM_STRENGTHS,
+                left / NUM_STRENGTHS,
+                not trick and (high[1][s] == 0 or high[3][s] == 0),
+                not trick and high[2][s] == 0,
+            ]
+        )
+    return np.array(rows, dtype=np.float32).reshape(len(cards), NUM_ACTION_FEATURES)

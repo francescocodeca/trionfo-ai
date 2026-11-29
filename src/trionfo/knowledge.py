@@ -241,7 +241,7 @@ def possible_cards(obs: Observation) -> list[set[int]]:
     return possible
 
 
-def _can_beat(
+def can_beat(
     trick: tuple[int, ...],
     trump: int,
     seats: Iterable[int],
@@ -288,4 +288,4 @@ def trick_is_safe(obs: Observation) -> bool:
         return False
     low, _ = suit_count_bounds(obs)
     later = range(1, NUM_PLAYERS - len(obs.trick))
-    return not _can_beat(obs.trick, obs.trump, later, possible_cards(obs), low)
+    return not can_beat(obs.trick, obs.trump, later, possible_cards(obs), low)
