@@ -8,13 +8,15 @@ import pytest
 from trionfo.agents import (
     FixedTrumpAgent,
     HeuristicAgent,
+    QAgent,
     RandomAgent,
     fixed_trump_choice,
     heuristic_follow,
     heuristic_lead,
 )
-from trionfo.cards import NUM_PLAYERS, deal
+from trionfo.cards import NUM_CARDS, NUM_PLAYERS, deal
 from trionfo.cards import card_from_names as card
+from trionfo.encoding import PAIR_SIZE, STATE_SIZE, encode_pairs, relative_card
 from trionfo.game import (
     Observation,
     choose_trump,
@@ -27,6 +29,7 @@ from trionfo.game import (
     play,
     to_move,
 )
+from trionfo.linear import LinearQ
 from trionfo.play import play_hand
 from trionfo.rules import legal_cards
 
@@ -346,3 +349,48 @@ def test_fixed_trump_agent_uses_the_fixed_rule_and_delegates_every_card(seed):
     legal = legal_plays(state)
     assert agent.play_card(obs, legal) == legal[-1]
     assert spy.calls == [(obs, legal)]
+
+
+def opening_obs(seed):
+    # The chooser leads the first trick: all ten cards are legal.
+    rng = np.random.default_rng(seed)
+    state = choose_trump(new_hand(deal(rng), 0), seed % 4, False)
+    return observation(state, 0), legal_plays(state)
+
+
+@pytest.mark.parametrize("seed", range(20))
+def test_q_agent_greedy_plays_the_card_with_the_highest_value(seed):
+    obs, legal = opening_obs(seed)
+    model = LinearQ(PAIR_SIZE)
+    # Value of each card = its reordered index, so the best card is the one with the largest.
+    model.w[STATE_SIZE : STATE_SIZE + NUM_CARDS] = np.arange(NUM_CARDS)
+    agent = QAgent(model, 0.0, np.random.default_rng(seed))
+    best = max(legal, key=lambda c: relative_card(c, obs.trump))
+    assert agent.play_card(obs, legal) == best
+    np.testing.assert_array_equal(agent.chosen, encode_pairs(obs, [best]))
+
+
+def test_q_agent_breaks_ties_at_random():
+    obs, legal = opening_obs(0)
+    agent = QAgent(LinearQ(PAIR_SIZE), 0.0, np.random.default_rng(0))
+    counts = Counter(agent.play_card(obs, legal) for _ in range(30 * len(legal)))
+    assert set(counts) == set(legal)
+    assert len(agent.chosen) == 30 * len(legal)
+
+
+def test_q_agent_with_epsilon_one_ignores_the_model():
+    obs, legal = opening_obs(1)
+    model = LinearQ(PAIR_SIZE)
+    model.w[STATE_SIZE : STATE_SIZE + NUM_CARDS] = np.arange(NUM_CARDS)
+    agent = QAgent(model, 1.0, np.random.default_rng(1))
+    counts = Counter(agent.play_card(obs, legal) for _ in range(30 * len(legal)))
+    assert set(counts) == set(legal)
+
+
+@pytest.mark.parametrize("seed", range(5))
+def test_q_agent_self_play_keeps_one_row_per_card_played(seed):
+    rng = np.random.default_rng(seed)
+    agent = QAgent(LinearQ(PAIR_SIZE), 0.1, rng)
+    play_hand(deal(rng), seed % NUM_PLAYERS, [agent] * NUM_PLAYERS)
+    assert len(agent.chosen) == NUM_CARDS
+    assert all(row.shape == (PAIR_SIZE,) for row in agent.chosen)

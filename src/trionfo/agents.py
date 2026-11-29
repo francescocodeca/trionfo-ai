@@ -5,8 +5,10 @@ from typing import Protocol
 import numpy as np
 
 from trionfo.cards import CARD_POINTS, NUM_PLAYERS, NUM_STRENGTHS, NUM_SUITS, strength, suit
+from trionfo.encoding import encode_pairs
 from trionfo.game import ACE_STRENGTH, Observation, cricca_suits
 from trionfo.knowledge import current_winner, is_master, known_voids, unseen_counts
+from trionfo.linear import LinearQ
 from trionfo.rules import trick_winner
 
 # Strength of the 3, the highest card of every suit; the 2 is just below it.
@@ -302,3 +304,66 @@ class HeuristicAgent:
         if not obs.trick:
             return heuristic_lead(obs, legal)
         return heuristic_follow(obs, legal)
+
+
+class QAgent:
+    """Agent that plays the card with the highest estimated return, exploring with epsilon-greedy.
+
+    Trump is chosen with the fixed rule, since the trump head is not learned yet. The row of
+    every card played is kept in ``chosen``, in play order, so that a training loop can pair it
+    with the return of the hand without encoding it again; decisions never read it.
+
+    Attributes:
+        model: Value model giving the estimated return of each encode_pairs row.
+        epsilon: Probability of playing a legal card picked uniformly at random.
+        rng: Random generator for exploration and for breaking ties.
+        chosen: Rows of the cards played so far, to be emptied by the caller.
+    """
+
+    def __init__(self, model: LinearQ, epsilon: float, rng: np.random.Generator) -> None:
+        """Initialize the agent.
+
+        Args:
+            model: Value model, shared with the training loop that updates it.
+            epsilon: Exploration probability in [0, 1]; 0 for evaluation.
+            rng: Random generator, created by the caller with ``np.random.default_rng(seed)``.
+        """
+        self.model = model
+        self.epsilon = epsilon
+        self.rng = rng
+        self.chosen: list[np.ndarray] = []
+
+    def choose_trump(
+        self, hand: tuple[int, ...], legal: list[tuple[int, bool]]
+    ) -> tuple[int, bool]:
+        """Return the trump choice of the fixed rule.
+
+        Args:
+            hand: Cards held by the chooser.
+            legal: The legal (trump, cricca) pairs; not used, the fixed rule always gives one.
+
+        Returns:
+            One of the pairs in ``legal``.
+        """
+        return fixed_trump_choice(hand)
+
+    def play_card(self, obs: Observation, legal: list[int]) -> int:
+        """Return a random legal card with probability epsilon, else one with the highest value.
+
+        Ties between cards with the same value are broken at random.
+
+        Args:
+            obs: What the seat to move can see of the hand, with trump chosen.
+            legal: The playable cards, as returned by ``legal_plays``.
+
+        Returns:
+            One of the cards in ``legal``.
+        """
+        x = encode_pairs(obs, legal)
+        if self.rng.random() < self.epsilon:
+            i = self.rng.integers(len(legal))
+        else:
+            q = self.model.predict(x)
+            i = self.rng.choice(np.flatnonzero(q == q.max()))
+        self.chosen.append(x[i].copy())
+        return legal[i]
