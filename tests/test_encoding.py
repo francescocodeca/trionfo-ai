@@ -7,10 +7,12 @@ from trionfo.cards import HAND_SIZE, NUM_CARDS, NUM_PLAYERS, NUM_STRENGTHS, NUM_
 from trionfo.cards import card_from_names as card
 from trionfo.encoding import (
     NUM_ACTION_FEATURES,
+    PAIR_SIZE,
     STATE_SIZE,
     action_features,
     cards_vector,
     encode_action,
+    encode_pairs,
     encode_state,
     relative_card,
     relative_suit,
@@ -263,3 +265,28 @@ def test_action_features_safe_tricks_are_won_by_our_team(seed):
             winner = (leader + trick_winner(list(cards), trump)) % NUM_PLAYERS
             assert all((winner - s) % 2 == 0 for s in sure)
             sure = []
+
+
+@pytest.mark.parametrize("seed", range(5))
+def test_encode_pairs_joins_state_card_and_features(seed):
+    rng = np.random.default_rng(seed)
+    trump = seed % NUM_SUITS
+    state = choose_trump(new_hand(deal(rng), seed % NUM_PLAYERS), trump, False)
+    while not all(hand == () for hand in state.hands):
+        legal = legal_plays(state)
+        obs = observation(state, to_move(state))
+        x = encode_pairs(obs, legal)
+        assert x.shape == (len(legal), PAIR_SIZE)
+        assert x.dtype == np.float32
+        for row, c in zip(x, legal, strict=True):
+            np.testing.assert_array_equal(row[:STATE_SIZE], encode_state(obs))
+            np.testing.assert_array_equal(
+                row[STATE_SIZE : STATE_SIZE + NUM_CARDS], encode_action(c, trump)
+            )
+        np.testing.assert_array_equal(x[:, STATE_SIZE + NUM_CARDS :], action_features(obs, legal))
+        state = play(state, legal[rng.integers(len(legal))])
+
+
+def test_encode_pairs_of_no_cards_has_the_right_shape():
+    obs = Observation((card("4", "denari"),), 0, 0, False, 0, (), ())
+    assert encode_pairs(obs, []).shape == (0, PAIR_SIZE)

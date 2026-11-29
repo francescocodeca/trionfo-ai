@@ -36,6 +36,8 @@ STATE_SIZE = 520
 MAX_TRICK_THIRDS = NUM_PLAYERS * max(CARD_POINTS) + LAST_TRICK_THIRDS
 # Number of columns returned by action_features.
 NUM_ACTION_FEATURES = 13
+# Length of a state-action row returned by encode_pairs: state, card one-hot, action features.
+PAIR_SIZE = STATE_SIZE + NUM_CARDS + NUM_ACTION_FEATURES
 
 
 def relative_suit(s: int, trump: int) -> int:
@@ -205,3 +207,20 @@ def action_features(obs: Observation, cards: Sequence[int]) -> np.ndarray:
             ]
         )
     return np.array(rows, dtype=np.float32).reshape(len(cards), NUM_ACTION_FEATURES)
+
+
+def encode_pairs(obs: Observation, cards: Sequence[int]) -> np.ndarray:
+    """Return the input rows of the value model, one per card: state, card and their features.
+
+    Args:
+        obs: What the player to move can see of the hand, with trump chosen.
+        cards: Cards in the player's hand to encode, usually the legal ones.
+
+    Returns:
+        A float32 array of shape (len(cards), PAIR_SIZE); each row joins encode_state(obs),
+        encode_action(card, obs.trump) and the card's row of action_features.
+    """
+    n = len(cards)
+    state = np.broadcast_to(encode_state(obs), (n, STATE_SIZE))
+    actions = np.array([encode_action(c, obs.trump) for c in cards]).reshape(n, NUM_CARDS)
+    return np.concatenate([state, actions, action_features(obs, cards)], axis=1)
