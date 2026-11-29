@@ -125,3 +125,16 @@ def encode_state(obs: Observation) -> np.ndarray:
         np.array(points_taken(obs)) / TOTAL_THIRDS,
     ]
     return np.concatenate(blocks, dtype=np.float32)
+
+
+def encode_action(card: int, trump: int) -> np.ndarray:
+    """Return the one-hot vector of a card to play, with suits reordered trump first.
+
+    Args:
+        card: Card in 0..39.
+        trump: Trump suit in 0..3.
+
+    Returns:
+        A float32 array of length 40 with a single 1 at the card's reordered index.
+    """
+    return cards_vector((card,), trump)

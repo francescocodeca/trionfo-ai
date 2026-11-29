@@ -5,7 +5,14 @@ import pytest
 
 from trionfo.cards import NUM_CARDS, NUM_PLAYERS, NUM_STRENGTHS, NUM_SUITS, deal
 from trionfo.cards import card_from_names as card
-from trionfo.encoding import STATE_SIZE, cards_vector, encode_state, relative_card, relative_suit
+from trionfo.encoding import (
+    STATE_SIZE,
+    cards_vector,
+    encode_action,
+    encode_state,
+    relative_card,
+    relative_suit,
+)
 from trionfo.game import (
     Observation,
     choose_trump,
@@ -141,3 +148,12 @@ def test_encode_state_final_cells_after_a_declared_cricca():
     assert tail[73:77].tolist() == [0, 0, 0, 1]
     assert tail[77] == 1
     assert tail[78:].tolist() == pytest.approx([0, 3 / 35])
+
+
+@pytest.mark.parametrize("trump", range(NUM_SUITS))
+def test_encode_action_is_one_hot_at_the_reordered_index(trump):
+    for c in range(NUM_CARDS):
+        v = encode_action(c, trump)
+        assert v.shape == (NUM_CARDS,)
+        assert v.dtype == np.float32
+        assert np.flatnonzero(v).tolist() == [relative_card(c, trump)]
