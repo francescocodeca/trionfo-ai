@@ -9,11 +9,11 @@ from trionfo.encoding import PAIR_SIZE, TOTAL_THIRDS
 from trionfo.game import team_thirds
 from trionfo.linear import LinearQ
 from trionfo.play import play_hand
-from trionfo.selfplay import play_batch
+from trionfo.selfplay import play_batch, train
 
 
-def seat_agents(rng):
-    model = LinearQ(PAIR_SIZE)
+def seat_agents(rng, model=None):
+    model = LinearQ(PAIR_SIZE) if model is None else model
     return [QAgent(model, 0.1, rng) for _ in range(NUM_PLAYERS)]
 
 
@@ -44,3 +44,28 @@ def test_play_batch_rejects_one_agent_on_several_seats():
     agent = QAgent(LinearQ(PAIR_SIZE), 0.1, rng)
     with pytest.raises(ValueError, match="its own QAgent"):
         play_batch([agent] * NUM_PLAYERS, 1, rng)
+
+
+@pytest.mark.parametrize("seed", range(2))
+def test_train_matches_batches_played_with_the_updated_model(seed):
+    n_batches, hands_per_batch, lr = 3, 2, 0.02
+    model = LinearQ(PAIR_SIZE)
+    losses = train(model, n_batches, hands_per_batch, lr, 0.1, np.random.default_rng(seed))
+    assert losses.shape == (n_batches,)
+    # Same steps written out: each batch is played with the weights left by the previous one.
+    rng = np.random.default_rng(seed)
+    expected = LinearQ(PAIR_SIZE)
+    agents = seat_agents(rng, expected)
+    for k in range(n_batches):
+        x, g = play_batch(agents, hands_per_batch, rng)
+        assert losses[k] == pytest.approx(expected.update(x, g, lr))
+    np.testing.assert_array_equal(model.w, expected.w)
+    assert model.b == expected.b
+
+
+def test_train_with_zero_step_leaves_the_model_unchanged():
+    model = LinearQ(PAIR_SIZE)
+    losses = train(model, 2, 2, 0.0, 0.1, np.random.default_rng(0))
+    assert not model.w.any() and model.b == 0.0
+    # With Q = 0 the loss is mean(G^2) / 2, and G is in [0, 1].
+    assert np.all((losses > 0) & (losses <= 0.5))
