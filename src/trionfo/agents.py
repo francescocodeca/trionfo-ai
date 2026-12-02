@@ -311,26 +311,32 @@ class QAgent:
 
     Trump is chosen with the fixed rule, since the trump head is not learned yet. The row of
     every card played is kept in ``chosen``, in play order, so that a training loop can pair it
-    with the return of the hand without encoding it again; decisions never read it.
+    with the return of the hand without encoding it again; decisions never read it. In
+    evaluation ``keep_rows`` is False, so the list does not grow over thousands of hands.
 
     Attributes:
         model: Value model giving the estimated return of each encode_pairs row.
         epsilon: Probability of playing a legal card picked uniformly at random.
         rng: Random generator for exploration and for breaking ties.
+        keep_rows: Whether the rows of the cards played are kept in ``chosen``.
         chosen: Rows of the cards played so far, to be emptied by the caller.
     """
 
-    def __init__(self, model: LinearQ, epsilon: float, rng: np.random.Generator) -> None:
+    def __init__(
+        self, model: LinearQ, epsilon: float, rng: np.random.Generator, keep_rows: bool = True
+    ) -> None:
         """Initialize the agent.
 
         Args:
             model: Value model, shared with the training loop that updates it.
             epsilon: Exploration probability in [0, 1]; 0 for evaluation.
             rng: Random generator, created by the caller with ``np.random.default_rng(seed)``.
+            keep_rows: Whether to keep the rows of the cards played; False for evaluation.
         """
         self.model = model
         self.epsilon = epsilon
         self.rng = rng
+        self.keep_rows = keep_rows
         self.chosen: list[np.ndarray] = []
 
     def choose_trump(
@@ -365,5 +371,6 @@ class QAgent:
         else:
             q = self.model.predict(x)
             i = self.rng.choice(np.flatnonzero(q == q.max()))
-        self.chosen.append(x[i].copy())
+        if self.keep_rows:
+            self.chosen.append(x[i].copy())
         return legal[i]

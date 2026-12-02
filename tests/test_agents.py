@@ -394,3 +394,14 @@ def test_q_agent_self_play_keeps_one_row_per_card_played(seed):
     play_hand(deal(rng), seed % NUM_PLAYERS, [agent] * NUM_PLAYERS)
     assert len(agent.chosen) == NUM_CARDS
     assert all(row.shape == (PAIR_SIZE,) for row in agent.chosen)
+
+
+def test_q_agent_without_keep_rows_plays_the_same_cards_and_keeps_none():
+    hands, chooser = deal(np.random.default_rng(7)), 3
+    keeping = QAgent(LinearQ(PAIR_SIZE), 0.1, np.random.default_rng(7))
+    not_keeping = QAgent(LinearQ(PAIR_SIZE), 0.1, np.random.default_rng(7), keep_rows=False)
+    first = play_hand(hands, chooser, [keeping] * NUM_PLAYERS)
+    second = play_hand(hands, chooser, [not_keeping] * NUM_PLAYERS)
+    assert first == second
+    assert len(keeping.chosen) == NUM_CARDS
+    assert not_keeping.chosen == []
