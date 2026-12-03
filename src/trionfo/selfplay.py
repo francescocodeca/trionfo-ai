@@ -4,11 +4,10 @@ from collections.abc import Sequence
 
 import numpy as np
 
-from trionfo.agents import QAgent
+from trionfo.agents import QAgent, ValueModel
 from trionfo.cards import NUM_PLAYERS, deal
 from trionfo.encoding import TOTAL_THIRDS
 from trionfo.game import team_thirds
-from trionfo.linear import LinearQ
 from trionfo.play import play_hand
 
 
@@ -47,7 +46,7 @@ def play_batch(
 
 
 def train(
-    model: LinearQ,
+    model: ValueModel,
     n_batches: int,
     hands_per_batch: int,
     lr: float,

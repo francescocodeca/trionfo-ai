@@ -8,7 +8,6 @@ from trionfo.cards import CARD_POINTS, NUM_PLAYERS, NUM_STRENGTHS, NUM_SUITS, st
 from trionfo.encoding import encode_pairs
 from trionfo.game import ACE_STRENGTH, Observation, cricca_suits
 from trionfo.knowledge import current_winner, is_master, known_voids, unseen_counts
-from trionfo.linear import LinearQ
 from trionfo.rules import trick_winner
 
 # Strength of the 3, the highest card of every suit; the 2 is just below it.
@@ -52,6 +51,34 @@ class Agent(Protocol):
 
         Returns:
             One of the cards in ``legal``.
+        """
+        ...
+
+
+class ValueModel(Protocol):
+    """Interface of a value model on encode_pairs rows, such as LinearQ or TorchQ."""
+
+    def predict(self, x: np.ndarray) -> np.ndarray:
+        """Return the estimated return of each row.
+
+        Args:
+            x: Input rows, shape (n, PAIR_SIZE), float32.
+
+        Returns:
+            An array of shape (n,).
+        """
+        ...
+
+    def update(self, x: np.ndarray, g: np.ndarray, lr: float) -> float:
+        """Take one gradient step on the mean squared error over a batch.
+
+        Args:
+            x: Input rows, shape (n, PAIR_SIZE), float32.
+            g: Observed returns, shape (n,), float32.
+            lr: Step size.
+
+        Returns:
+            The loss on the batch before the step.
         """
         ...
 
@@ -323,7 +350,7 @@ class QAgent:
     """
 
     def __init__(
-        self, model: LinearQ, epsilon: float, rng: np.random.Generator, keep_rows: bool = True
+        self, model: ValueModel, epsilon: float, rng: np.random.Generator, keep_rows: bool = True
     ) -> None:
         """Initialize the agent.
 
