@@ -11,18 +11,19 @@ class TorchQ:
     Attributes:
         net: Network from rows of shape (n, size) to outputs of shape (n, 1).
         device: Device holding the network's parameters; inputs are moved there.
-        optimizer: Plain gradient descent on the network's parameters.
+        optimizer: Optimizer of the network's parameters; update sets its step size.
     """
 
-    def __init__(self, net: nn.Module) -> None:
-        """Wrap a network and set up gradient descent on its parameters.
+    def __init__(self, net: nn.Module, optimizer: torch.optim.Optimizer) -> None:
+        """Wrap a network and the optimizer of its parameters.
 
         Args:
             net: Network already on its device, e.g. nn.Linear(PAIR_SIZE, 1).
+            optimizer: Optimizer built on net.parameters(), e.g. torch.optim.Adam.
         """
         self.net = net
         self.device = next(net.parameters()).device
-        self.optimizer = torch.optim.SGD(net.parameters())
+        self.optimizer = optimizer
 
     def predict(self, x: np.ndarray) -> np.ndarray:
         """Return the estimated return of each row, without tracking gradients.
@@ -58,3 +59,37 @@ class TorchQ:
         loss.backward()
         self.optimizer.step()
         return loss.item()
+
+
+class HiddenNet(nn.Module):
+    """Network with one hidden ReLU layer, reading only the first input_size columns of a row.
+
+    Attributes:
+        input_size: Number of leading columns used; the rest are ignored.
+        hidden: Linear map from the used columns to the hidden layer.
+        out: Linear map from the hidden layer to the estimated return.
+    """
+
+    def __init__(self, input_size: int, width: int) -> None:
+        """Build the layers with PyTorch's default random initialization.
+
+        Args:
+            input_size: PAIR_SIZE to use the action features, STATE_SIZE + NUM_CARDS to drop
+                them.
+            width: Number of hidden units.
+        """
+        super().__init__()
+        self.input_size = input_size
+        self.hidden = nn.Linear(input_size, width)
+        self.out = nn.Linear(width, 1)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        """Return the estimated return of each row.
+
+        Args:
+            x: Input rows, shape (n, size) with size >= input_size.
+
+        Returns:
+            A tensor of shape (n, 1).
+        """
+        return self.out(torch.relu(self.hidden(x[:, : self.input_size])))
