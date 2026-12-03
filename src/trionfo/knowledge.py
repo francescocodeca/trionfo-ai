@@ -1,6 +1,7 @@
 """What a player can deduce with certainty from its own observation."""
 
 from collections.abc import Iterable
+from functools import lru_cache
 from itertools import combinations
 
 from trionfo.cards import (
@@ -175,18 +176,24 @@ def _max_flow(supply: list[int], capacity: list[int], allowed: list[set[int]]) -
     return best
 
 
-def suit_count_bounds(obs: Observation) -> tuple[list[list[int]], list[list[int]]]:
+@lru_cache(maxsize=8)
+def suit_count_bounds(
+    obs: Observation,
+) -> tuple[tuple[tuple[int, ...], ...], tuple[tuple[int, ...], ...]]:
     """Return the fewest and the most cards of each suit that each seat can hold.
 
     The unseen cards not known to be in a hand are split among the other seats, respecting the
     known voids and the number of cards each seat holds. The bounds are exact: every value between
     them is reached by some split consistent with the observation.
 
+    The results of the last few observations are cached, since encoding one decision needs them
+    several times; they are tuples, so no caller can alter the cached values.
+
     Args:
         obs: What the observer can see of the hand, with trump chosen.
 
     Returns:
-        Lower and upper bounds, each with one list of four suit counts per relative seat (0 the
+        Lower and upper bounds, each with one tuple of four suit counts per relative seat (0 the
         observer, 1 next, 2 partner, 3 previous); for the observer both are its own counts.
     """
     voids = known_voids(obs)
@@ -215,7 +222,7 @@ def suit_count_bounds(obs: Observation) -> tuple[list[list[int]], list[list[int]
             fixed = sum(suit(c) == s for c in known[p])
             low[p][s] += fixed
             high[p][s] += fixed
-    return low, high
+    return tuple(map(tuple, low)), tuple(map(tuple, high))
 
 
 def possible_cards(obs: Observation) -> list[set[int]]:

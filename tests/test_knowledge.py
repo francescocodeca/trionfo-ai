@@ -317,8 +317,8 @@ def test_max_flow_places_as_many_cards_as_the_constraints_allow(
 
 def test_suit_count_bounds_at_the_start_with_ten_denari_in_hand():
     low, high = suit_count_bounds(make_obs([card(r, "denari") for r in RANK_NAMES]))
-    assert low == [[10, 0, 0, 0]] + [[0, 0, 0, 0]] * 3
-    assert high == [[10, 0, 0, 0]] + [[0, 10, 10, 10]] * 3
+    assert low == ((10, 0, 0, 0),) + ((0, 0, 0, 0),) * 3
+    assert high == ((10, 0, 0, 0),) + ((0, 10, 10, 10),) * 3
 
 
 def brute_force_bounds(supply, capacity, allowed):
