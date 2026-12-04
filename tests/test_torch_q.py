@@ -24,7 +24,7 @@ def test_linear_net_takes_the_same_steps_as_linear_q():
     # Different step sizes catch an lr set only once; several steps catch gradients summed
     # over batches.
     for lr in [0.05, 0.02, 0.1, 0.05]:
-        x, g = play_batch(agents, 2, rng)
+        x, g, _, _ = play_batch(agents, 2, rng)
         np.testing.assert_allclose(torch_q.predict(x), numpy_q.predict(x), atol=1e-6)
         assert torch_q.update(x, g, lr) == pytest.approx(numpy_q.update(x, g, lr), rel=1e-5)
         np.testing.assert_allclose(net.weight.detach().numpy()[0], numpy_q.w, atol=1e-6)
