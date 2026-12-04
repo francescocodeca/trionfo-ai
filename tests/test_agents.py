@@ -14,9 +14,16 @@ from trionfo.agents import (
     heuristic_follow,
     heuristic_lead,
 )
-from trionfo.cards import NUM_CARDS, NUM_PLAYERS, deal
+from trionfo.cards import NUM_CARDS, NUM_PLAYERS, NUM_STRENGTHS, deal, suit
 from trionfo.cards import card_from_names as card
-from trionfo.encoding import PAIR_SIZE, STATE_SIZE, encode_pairs, relative_card
+from trionfo.encoding import (
+    PAIR_SIZE,
+    STATE_SIZE,
+    TRUMP_CHOICE_SIZE,
+    encode_pairs,
+    encode_trump_choice,
+    relative_card,
+)
 from trionfo.game import (
     Observation,
     choose_trump,
@@ -405,3 +412,55 @@ def test_q_agent_without_keep_rows_plays_the_same_cards_and_keeps_none():
     assert first == second
     assert len(keeping.chosen) == NUM_CARDS
     assert not_keeping.chosen == []
+
+
+def trump_start(seed):
+    state = new_hand(deal(np.random.default_rng(seed)), seed % NUM_PLAYERS)
+    return state.hands[state.chooser], legal_trump_choices(state)
+
+
+@pytest.mark.parametrize("seed", range(20))
+def test_q_agent_trump_model_greedy_picks_the_longest_suit(seed):
+    hand, legal = trump_start(seed)
+    model = LinearQ(TRUMP_CHOICE_SIZE)
+    # Value of a choice = number of trump cards, so the best is a longest suit.
+    model.w[:NUM_STRENGTHS] = 1.0
+    agent = QAgent(LinearQ(PAIR_SIZE), 0.0, np.random.default_rng(seed), trump_model=model)
+    trump, cricca = agent.choose_trump(hand, legal)
+    assert (trump, cricca) in legal
+    lengths = [sum(suit(c) == s for c in hand) for s, _ in legal]
+    assert sum(suit(c) == trump for c in hand) == max(lengths)
+    np.testing.assert_array_equal(agent.trump_row, encode_trump_choice(hand, trump, cricca))
+
+
+def test_q_agent_trump_model_declares_the_cricca_when_it_is_worth_most():
+    hand = cards(["Asso", "2", "3"], "spade") + cards(["4", "5", "6", "7"], "coppe")
+    hand += cards(["4", "5", "6"], "bastoni")
+    legal = legal_trump_choices(new_hand([hand, [], [], []], 0))
+    model = LinearQ(TRUMP_CHOICE_SIZE)
+    model.w[-1] = 1.0
+    agent = QAgent(LinearQ(PAIR_SIZE), 0.0, np.random.default_rng(0), trump_model=model)
+    assert agent.choose_trump(tuple(sorted(hand)), legal) == (suit(card("3", "spade")), True)
+
+
+def test_q_agent_trump_model_with_epsilon_one_tries_every_legal_choice():
+    hand, legal = trump_start(3)
+    agent = QAgent(
+        LinearQ(PAIR_SIZE),
+        0.0,
+        np.random.default_rng(3),
+        trump_model=LinearQ(TRUMP_CHOICE_SIZE),
+        trump_epsilon=1.0,
+    )
+    assert {agent.choose_trump(hand, legal) for _ in range(30 * len(legal))} == set(legal)
+
+
+@pytest.mark.parametrize("seed", range(5))
+def test_q_agent_without_trump_model_uses_the_fixed_rule_and_no_random_numbers(seed):
+    hand, legal = trump_start(seed)
+    rng = np.random.default_rng(seed)
+    before = rng.bit_generator.state
+    agent = QAgent(LinearQ(PAIR_SIZE), 0.1, rng, trump_epsilon=1.0)
+    assert agent.choose_trump(hand, legal) == fixed_trump_choice(hand)
+    assert rng.bit_generator.state == before
+    assert agent.trump_row is None

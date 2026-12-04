@@ -9,6 +9,7 @@ from trionfo.cards import NUM_CARDS, NUM_SUITS, SUIT_NAMES, deal
 from trionfo.cards import card_from_names as card
 from trionfo.game import (
     choose_trump,
+    chooser_margin,
     cricca_suits,
     first_chooser,
     hand_points,
@@ -342,3 +343,18 @@ def test_observation_uses_seats_relative_to_the_observer(seat, chooser, leader, 
     assert obs.past_tricks == ((first_leader, first),)
     assert obs.trick == (card("Fante", "denari"),)
     assert (obs.trump, obs.cricca) == (SUIT_NAMES.index("spade"), False)
+
+
+@pytest.mark.parametrize("seed", range(20))
+def test_chooser_margin_is_the_lead_of_the_chooser_team(seed):
+    state = random_finished_hand(seed)
+    thirds = team_thirds(state)
+    team = state.chooser % 2
+    assert chooser_margin(state) == thirds[team] - thirds[1 - team]
+    assert chooser_margin(state) == 2 * thirds[team] - 35
+
+
+@pytest.mark.parametrize("seed", range(8))
+def test_chooser_margin_adds_9_thirds_for_a_declared_cricca(seed):
+    state = random_finished_hand(seed)
+    assert chooser_margin(replace(state, cricca=True)) == chooser_margin(state) + 9

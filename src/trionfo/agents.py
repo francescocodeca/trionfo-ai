@@ -5,7 +5,7 @@ from typing import Protocol
 import numpy as np
 
 from trionfo.cards import CARD_POINTS, NUM_PLAYERS, NUM_STRENGTHS, NUM_SUITS, strength, suit
-from trionfo.encoding import encode_pairs
+from trionfo.encoding import encode_pairs, encode_trump_choice
 from trionfo.game import ACE_STRENGTH, Observation, cricca_suits
 from trionfo.knowledge import current_winner, is_master, known_voids, unseen_counts
 from trionfo.rules import trick_winner
@@ -336,49 +336,78 @@ class HeuristicAgent:
 class QAgent:
     """Agent that plays the card with the highest estimated return, exploring with epsilon-greedy.
 
-    Trump is chosen with the fixed rule, since the trump head is not learned yet. The row of
-    every card played is kept in ``chosen``, in play order, so that a training loop can pair it
-    with the return of the hand without encoding it again; decisions never read it. In
+    Trump is chosen by ``trump_model`` when given, with its own exploration probability, and by
+    the fixed rule otherwise. The row of every card played is kept in ``chosen``, in play order,
+    and the row of the last trump choice in ``trump_row``, so that a training loop can pair them
+    with the return of the hand without encoding them again; decisions never read them. In
     evaluation ``keep_rows`` is False, so the list does not grow over thousands of hands.
 
     Attributes:
         model: Value model giving the estimated return of each encode_pairs row.
         epsilon: Probability of playing a legal card picked uniformly at random.
         rng: Random generator for exploration and for breaking ties.
-        keep_rows: Whether the rows of the cards played are kept in ``chosen``.
+        keep_rows: Whether the rows of the cards played and of the trump choice are kept.
+        trump_model: Value model giving the estimated margin of each encode_trump_choice row, or
+            None for the fixed rule.
+        trump_epsilon: Probability of a legal trump choice picked uniformly at random.
         chosen: Rows of the cards played so far, to be emptied by the caller.
+        trump_row: Row of the last trump choice made with trump_model, None before the first.
     """
 
     def __init__(
-        self, model: ValueModel, epsilon: float, rng: np.random.Generator, keep_rows: bool = True
+        self,
+        model: ValueModel,
+        epsilon: float,
+        rng: np.random.Generator,
+        keep_rows: bool = True,
+        trump_model: ValueModel | None = None,
+        trump_epsilon: float = 0.0,
     ) -> None:
         """Initialize the agent.
 
         Args:
             model: Value model, shared with the training loop that updates it.
-            epsilon: Exploration probability in [0, 1]; 0 for evaluation.
+            epsilon: Exploration probability of card play in [0, 1]; 0 for evaluation.
             rng: Random generator, created by the caller with ``np.random.default_rng(seed)``.
-            keep_rows: Whether to keep the rows of the cards played; False for evaluation.
+            keep_rows: Whether to keep the rows of the decisions; False for evaluation.
+            trump_model: Value model of the trump choices; None for the fixed rule.
+            trump_epsilon: Exploration probability of the trump choice in [0, 1]; used only with
+                a trump_model.
         """
         self.model = model
         self.epsilon = epsilon
         self.rng = rng
         self.keep_rows = keep_rows
+        self.trump_model = trump_model
+        self.trump_epsilon = trump_epsilon
         self.chosen: list[np.ndarray] = []
+        self.trump_row: np.ndarray | None = None
 
     def choose_trump(
         self, hand: tuple[int, ...], legal: list[tuple[int, bool]]
     ) -> tuple[int, bool]:
-        """Return the trump choice of the fixed rule.
+        """Return the fixed rule's choice, or with a trump_model an epsilon-greedy choice.
+
+        Ties between choices with the same value are broken at random.
 
         Args:
             hand: Cards held by the chooser.
-            legal: The legal (trump, cricca) pairs; not used, the fixed rule always gives one.
+            legal: The legal (trump, cricca) pairs, as returned by ``legal_trump_choices``.
 
         Returns:
             One of the pairs in ``legal``.
         """
-        return fixed_trump_choice(hand)
+        if self.trump_model is None:
+            return fixed_trump_choice(hand)
+        x = np.stack([encode_trump_choice(hand, trump, cricca) for trump, cricca in legal])
+        if self.rng.random() < self.trump_epsilon:
+            i = self.rng.integers(len(legal))
+        else:
+            q = self.trump_model.predict(x)
+            i = self.rng.choice(np.flatnonzero(q == q.max()))
+        if self.keep_rows:
+            self.trump_row = x[i].copy()
+        return legal[i]
 
     def play_card(self, obs: Observation, legal: list[int]) -> int:
         """Return a random legal card with probability epsilon, else one with the highest value.

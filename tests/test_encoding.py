@@ -1,19 +1,32 @@
 """Tests for the numeric encoding of observations and actions."""
 
+import itertools
+
 import numpy as np
 import pytest
 
-from trionfo.cards import HAND_SIZE, NUM_CARDS, NUM_PLAYERS, NUM_STRENGTHS, NUM_SUITS, deal
+from trionfo.cards import (
+    HAND_SIZE,
+    NUM_CARDS,
+    NUM_PLAYERS,
+    NUM_STRENGTHS,
+    NUM_SUITS,
+    deal,
+    strength,
+    suit,
+)
 from trionfo.cards import card_from_names as card
 from trionfo.encoding import (
     NUM_ACTION_FEATURES,
     PAIR_SIZE,
     STATE_SIZE,
+    TRUMP_CHOICE_SIZE,
     action_features,
     cards_vector,
     encode_action,
     encode_pairs,
     encode_state,
+    encode_trump_choice,
     relative_card,
     relative_suit,
 )
@@ -290,3 +303,43 @@ def test_encode_pairs_joins_state_card_and_features(seed):
 def test_encode_pairs_of_no_cards_has_the_right_shape():
     obs = Observation((card("4", "denari"),), 0, 0, False, 0, (), ())
     assert encode_pairs(obs, []).shape == (0, PAIR_SIZE)
+
+
+def test_encode_trump_choice_orders_side_suits_by_length_then_strength():
+    hand = [
+        card("3", "spade"),
+        card("2", "spade"),
+        card("Re", "spade"),
+        card("7", "coppe"),
+        card("5", "coppe"),
+        card("Asso", "denari"),
+        card("Cavallo", "denari"),
+        card("Fante", "bastoni"),
+        card("6", "bastoni"),
+        card("4", "bastoni"),
+    ]
+    # Spade (trump), then bastoni (3 cards), then denari before coppe (Asso beats 7).
+    blocks = [("spade", "3", "2", "Re"), ("bastoni", "Fante", "6", "4")]
+    blocks += [("denari", "Asso", "Cavallo"), ("coppe", "7", "5")]
+    expected = np.zeros(TRUMP_CHOICE_SIZE, dtype=np.float32)
+    for block, (suit_name, *ranks) in enumerate(blocks):
+        for rank in ranks:
+            expected[NUM_STRENGTHS * block + strength(card(rank, suit_name))] = 1.0
+    spade = suit(card("3", "spade"))
+    np.testing.assert_array_equal(encode_trump_choice(hand, spade, False), expected)
+    expected[-1] = 1.0
+    np.testing.assert_array_equal(encode_trump_choice(hand, spade, True), expected)
+
+
+@pytest.mark.parametrize("seed", range(20))
+def test_encode_trump_choice_ignores_permutations_of_the_side_suits(seed):
+    hand = deal(np.random.default_rng(seed))[0]
+    for trump in range(NUM_SUITS):
+        v = encode_trump_choice(hand, trump, False)
+        assert v.sum() == HAND_SIZE
+        assert v[:NUM_STRENGTHS].sum() == sum(suit(c) == trump for c in hand)
+        side = [s for s in range(NUM_SUITS) if s != trump]
+        for perm in itertools.permutations(side):
+            to = dict(zip(side, perm, strict=True)) | {trump: trump}
+            moved = [NUM_STRENGTHS * to[suit(c)] + strength(c) for c in hand]
+            np.testing.assert_array_equal(encode_trump_choice(moved, trump, False), v)

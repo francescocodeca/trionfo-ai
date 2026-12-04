@@ -38,6 +38,8 @@ MAX_TRICK_THIRDS = NUM_PLAYERS * max(CARD_POINTS) + LAST_TRICK_THIRDS
 NUM_ACTION_FEATURES = 13
 # Length of a state-action row returned by encode_pairs: state, card one-hot, action features.
 PAIR_SIZE = STATE_SIZE + NUM_CARDS + NUM_ACTION_FEATURES
+# Length of the vector returned by encode_trump_choice: the hand (40) and the cricca flag (1).
+TRUMP_CHOICE_SIZE = NUM_CARDS + 1
 
 
 def relative_suit(s: int, trump: int) -> int:
@@ -224,3 +226,34 @@ def encode_pairs(obs: Observation, cards: Sequence[int]) -> np.ndarray:
     state = np.broadcast_to(encode_state(obs), (n, STATE_SIZE))
     actions = np.array([encode_action(c, obs.trump) for c in cards]).reshape(n, NUM_CARDS)
     return np.concatenate([state, actions, action_features(obs, cards)], axis=1)
+
+
+def encode_trump_choice(hand: Sequence[int], trump: int, cricca: bool) -> np.ndarray:
+    """Return the vector of a trump choice, with the hand in a canonical suit order.
+
+    Trump comes first; the other three suits follow from the longest to the shortest, ties broken
+    by their strengths compared from the highest down. Hands that differ only by a permutation of
+    the non-trump suits get the same vector.
+
+    Args:
+        hand: The chooser's cards in 0..39, in any order.
+        trump: Candidate trump suit in 0..3.
+        cricca: Whether the cricca is declared with this choice.
+
+    Returns:
+        A float32 array of length TRUMP_CHOICE_SIZE: the cards in four blocks of 10 strengths,
+        then 1 if the cricca is declared, 0 otherwise.
+    """
+    strengths = [
+        sorted((strength(c) for c in hand if suit(c) == s), reverse=True) for s in range(NUM_SUITS)
+    ]
+    side = sorted(
+        (s for s in range(NUM_SUITS) if s != trump),
+        key=lambda s: (len(strengths[s]), strengths[s]),
+        reverse=True,
+    )
+    v = np.zeros(TRUMP_CHOICE_SIZE, dtype=np.float32)
+    for block, s in enumerate([trump, *side]):
+        v[[NUM_STRENGTHS * block + k for k in strengths[s]]] = 1.0
+    v[-1] = float(cricca)
+    return v

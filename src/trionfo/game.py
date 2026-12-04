@@ -282,3 +282,23 @@ def hand_points(state: HandState) -> tuple[int, int]:
     if state.cricca:
         points[state.chooser % 2] += CRICCA_POINTS
     return points[0], points[1]
+
+
+def chooser_margin(state: HandState) -> int:
+    """Return how many thirds of a point the chooser's team scored more than the other team.
+
+    Card points and the last trick count as in team_thirds; a declared cricca adds
+    CRICCA_POINTS * THIRDS_PER_POINT thirds to the chooser's team.
+
+    Args:
+        state: State at the end of the hand, with all ten tricks played.
+
+    Returns:
+        The margin in thirds, from -35 to 35 + CRICCA_POINTS * THIRDS_PER_POINT.
+    """
+    thirds = team_thirds(state)
+    team = state.chooser % 2
+    margin = thirds[team] - thirds[1 - team]
+    if state.cricca:
+        margin += CRICCA_POINTS * THIRDS_PER_POINT
+    return margin
