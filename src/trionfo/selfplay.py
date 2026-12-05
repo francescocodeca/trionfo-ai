@@ -1,13 +1,14 @@
-"""Self-play loop that trains a value model on the returns of the hands it plays."""
+"""Self-play: play hands, collect their decisions with the returns, and train value models."""
 
+import copy
 from collections.abc import Sequence
 
 import numpy as np
 
-from trionfo.agents import QAgent, ValueModel
+from trionfo.agents import QAgent, ValueModel, fixed_trump_choice
 from trionfo.cards import NUM_PLAYERS, deal
-from trionfo.encoding import TOTAL_THIRDS, TRUMP_CHOICE_SIZE
-from trionfo.game import chooser_margin, team_thirds
+from trionfo.encoding import TOTAL_THIRDS, TRUMP_CHOICE_SIZE, encode_trump_choice
+from trionfo.game import chooser_margin, legal_trump_choices, new_hand, team_thirds
 from trionfo.play import play_hand
 
 
@@ -57,6 +58,118 @@ def play_batch(
         np.array(trump_rows, dtype=np.float32).reshape(-1, TRUMP_CHOICE_SIZE),
         np.array(trump_returns, dtype=np.float32),
     )
+
+
+def play_all_trumps(
+    hands: list[list[int]], chooser: int, agents: Sequence[QAgent]
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Play one deal once for each legal trump choice of the chooser.
+
+    Playing every choice on the same deal makes their margins differ only by the choice and by
+    the agents' play, not by the luck of the cards dealt to the other seats. The agents only
+    play cards: their own trump choice is never asked.
+
+    Args:
+        hands: Cards dealt to each seat, as returned by ``deal``.
+        chooser: Seat that chooses trump and leads the first trick.
+        agents: One QAgent per seat, normally with epsilon 0 and keep_rows False.
+
+    Returns:
+        For each legal choice, in the order of ``legal_trump_choices``: its encode_trump_choice
+        row, shape (k, TRUMP_CHOICE_SIZE); the chooser_margin of the hand divided by
+        TOTAL_THIRDS, shape (k,), float32; whether it is the fixed rule's choice, shape (k,),
+        bool, with exactly one True.
+    """
+    start = new_hand(hands, chooser)
+    hand = start.hands[chooser]
+    legal = legal_trump_choices(start)
+    fixed = fixed_trump_choice(hand)
+    rows, margins = [], []
+    for trump, cricca in legal:
+        state = play_hand(hands, chooser, agents, trump=(trump, cricca))
+        rows.append(encode_trump_choice(hand, trump, cricca))
+        margins.append(chooser_margin(state) / TOTAL_THIRDS)
+    return (
+        np.stack(rows),
+        np.array(margins, dtype=np.float32),
+        np.array([choice == fixed for choice in legal]),
+    )
+
+
+def trump_dataset(
+    agents: Sequence[QAgent], n_deals: int, rng: np.random.Generator
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Play deals with every legal trump choice and collect them as a dataset for the trump head.
+
+    The chooser rotates over the deals, as in play_batch.
+
+    Args:
+        agents: One QAgent per seat, normally with epsilon 0 and keep_rows False.
+        n_deals: Number of deals to play.
+        rng: Random generator for the deals and the agents' ties.
+
+    Returns:
+        The rows of play_all_trumps for all deals, shape (k, TRUMP_CHOICE_SIZE), float32; their
+        margins, shape (k,), float32; the index of the deal of each row in 0..n_deals - 1,
+        shape (k,), int; whether each row is the fixed rule's choice, shape (k,), bool.
+    """
+    rows, margins, deals, fixed = [], [], [], []
+    for i in range(n_deals):
+        x, g, is_fixed = play_all_trumps(deal(rng), i % NUM_PLAYERS, agents)
+        rows.append(x)
+        margins.append(g)
+        deals.append(np.full(len(g), i))
+        fixed.append(is_fixed)
+    return (
+        np.concatenate(rows),
+        np.concatenate(margins),
+        np.concatenate(deals),
+        np.concatenate(fixed),
+    )
+
+
+def fit(
+    model: ValueModel,
+    train_data: tuple[np.ndarray, np.ndarray],
+    val_data: tuple[np.ndarray, np.ndarray],
+    lr: float,
+    n_epochs: int,
+    batch_size: int,
+    rng: np.random.Generator,
+) -> tuple[ValueModel, np.ndarray]:
+    """Train a value model on a fixed dataset by epochs, keeping the epoch best on validation.
+
+    Each epoch shuffles the training rows and takes one gradient step per batch, then measures
+    the mean squared error on both sets. A copy of the model is kept whenever the validation
+    error is the lowest so far, starting from the untrained model (early stopping).
+
+    Args:
+        model: Value model, updated in place.
+        train_data: Training rows and their returns, shapes (n, size) and (n,), float32.
+        val_data: Validation rows and their returns, shapes (m, size) and (m,), float32.
+        lr: Step size of each gradient step.
+        n_epochs: Number of passes over the training rows.
+        batch_size: Rows per gradient step; the last batch of an epoch may be smaller.
+        rng: Random generator for the shuffling.
+
+    Returns:
+        A copy of the model at the epoch with the lowest validation error, or of the untrained
+        model if no epoch improved on it; and the mean squared error of each epoch on the
+        training and validation rows, shape (n_epochs, 2).
+    """
+    x_train, g_train = train_data
+    x_val, g_val = val_data
+    best, best_val = copy.deepcopy(model), np.mean((model.predict(x_val) - g_val) ** 2)
+    history = np.empty((n_epochs, 2))
+    for epoch in range(n_epochs):
+        order = rng.permutation(len(g_train))
+        for start in range(0, len(order), batch_size):
+            batch = order[start : start + batch_size]
+            model.update(x_train[batch], g_train[batch], lr)
+        history[epoch] = [np.mean((model.predict(x) - g) ** 2) for x, g in (train_data, val_data)]
+        if history[epoch, 1] < best_val:
+            best, best_val = copy.deepcopy(model), history[epoch, 1]
+    return best, history
 
 
 def train(

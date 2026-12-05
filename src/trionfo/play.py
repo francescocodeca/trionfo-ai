@@ -16,27 +16,34 @@ from trionfo.game import (
 )
 
 
-def play_hand(hands: list[list[int]], chooser: int, agents: Sequence[Agent]) -> HandState:
+def play_hand(
+    hands: list[list[int]],
+    chooser: int,
+    agents: Sequence[Agent],
+    trump: tuple[int, bool] | None = None,
+) -> HandState:
     """Play a whole hand, asking the agent of each seat for its decisions.
 
     Each agent sees only its own cards: the chooser gets its hand for the trump choice, and the
     seat to move gets its observation for each card. Every action is checked against the legal
-    ones, since the engine functions assume legal actions.
+    ones, since the engine functions assume legal actions. A given ``trump`` replaces the
+    chooser's decision, to replay a deal with each trump choice.
 
     Args:
         hands: Cards dealt to each seat, as returned by ``deal``.
         chooser: Seat that chooses trump and leads the first trick.
         agents: One agent per absolute seat; the same object may play several seats.
+        trump: The (trump, cricca) pair to play, or None to ask the chooser's agent.
 
     Returns:
         The final state, with all ten tricks played; it holds the whole history of the hand.
 
     Raises:
-        ValueError: If an agent returns an action that is not legal.
+        ValueError: If an agent returns an action, or ``trump`` is a choice, that is not legal.
     """
     state = new_hand(hands, chooser)
     legal = legal_trump_choices(state)
-    choice = agents[chooser].choose_trump(state.hands[chooser], legal)
+    choice = agents[chooser].choose_trump(state.hands[chooser], legal) if trump is None else trump
     if choice not in legal:
         raise ValueError(f"Seat {chooser} chose illegal trump {choice}; legal: {legal}")
     state = choose_trump(state, *choice)

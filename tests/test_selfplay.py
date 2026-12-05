@@ -3,13 +3,13 @@
 import numpy as np
 import pytest
 
-from trionfo.agents import QAgent
-from trionfo.cards import HAND_SIZE, NUM_CARDS, NUM_PLAYERS, deal
-from trionfo.encoding import PAIR_SIZE, TOTAL_THIRDS, TRUMP_CHOICE_SIZE
-from trionfo.game import chooser_margin, team_thirds
+from trionfo.agents import QAgent, fixed_trump_choice
+from trionfo.cards import HAND_SIZE, NUM_CARDS, NUM_PLAYERS, NUM_STRENGTHS, NUM_SUITS, deal
+from trionfo.encoding import PAIR_SIZE, TOTAL_THIRDS, TRUMP_CHOICE_SIZE, encode_trump_choice
+from trionfo.game import chooser_margin, legal_trump_choices, new_hand, team_thirds
 from trionfo.linear import LinearQ
 from trionfo.play import play_hand
-from trionfo.selfplay import play_batch, train
+from trionfo.selfplay import fit, play_all_trumps, play_batch, train, trump_dataset
 
 
 def seat_agents(rng, model=None):
@@ -105,3 +105,90 @@ def test_play_batch_without_trump_model_gives_no_trump_rows():
     _, _, x, g = play_batch(seat_agents(rng), 2, rng)
     assert x.shape == (0, TRUMP_CHOICE_SIZE)
     assert g.shape == (0,)
+
+
+SUIT_DEAL = [list(range(NUM_STRENGTHS * s, NUM_STRENGTHS * (s + 1))) for s in range(NUM_SUITS)]
+
+
+@pytest.mark.parametrize("seed", range(3))
+@pytest.mark.parametrize("dealt", ["random", "one suit each"])
+def test_play_all_trumps_replays_the_deal_with_each_legal_choice(seed, dealt):
+    rng = np.random.default_rng(seed)
+    hands = deal(rng) if dealt == "random" else SUIT_DEAL
+    chooser = seed % NUM_PLAYERS
+    x, g, fixed = play_all_trumps(hands, chooser, seat_agents(rng))
+    start = new_hand(hands, chooser)
+    legal = legal_trump_choices(start)
+    assert x.shape == (len(legal), TRUMP_CHOICE_SIZE)
+    assert g.dtype == np.float32
+    assert legal[np.flatnonzero(fixed).item()] == fixed_trump_choice(start.hands[chooser])
+    # Replay each choice from the same generator state and check its row and margin.
+    rng = np.random.default_rng(seed)
+    hands = deal(rng) if dealt == "random" else SUIT_DEAL
+    agents = seat_agents(rng)
+    for i, choice in enumerate(legal):
+        state = play_hand(hands, chooser, agents, trump=choice)
+        assert (state.trump, state.cricca) == choice
+        np.testing.assert_array_equal(x[i], encode_trump_choice(start.hands[chooser], *choice))
+        assert g[i] == np.float32(chooser_margin(state) / TOTAL_THIRDS)
+
+
+@pytest.mark.parametrize("seed", range(3))
+def test_trump_dataset_stacks_play_all_trumps_over_the_deals(seed):
+    n_deals = 6
+    rng = np.random.default_rng(seed)
+    x, g, deals, fixed = trump_dataset(seat_agents(rng), n_deals, rng)
+    assert x.dtype == g.dtype == np.float32
+    assert fixed.dtype == bool
+    assert np.array_equal(np.unique(deals), np.arange(n_deals))
+    assert np.all(np.diff(deals) >= 0)
+    assert np.bincount(deals[fixed]).tolist() == [1] * n_deals
+    # Replay the same deals from the same seed and check the block of each deal.
+    rng = np.random.default_rng(seed)
+    agents = seat_agents(rng)
+    for i in range(n_deals):
+        block = deals == i
+        x_i, g_i, fixed_i = play_all_trumps(deal(rng), i % NUM_PLAYERS, agents)
+        np.testing.assert_array_equal(x[block], x_i)
+        np.testing.assert_array_equal(g[block], g_i)
+        np.testing.assert_array_equal(fixed[block], fixed_i)
+
+
+def regression_data(rng, n, size=5):
+    x = rng.random((n, size), dtype=np.float32)
+    g = (x @ np.arange(size, dtype=np.float32) + rng.normal(0, 0.1, n)).astype(np.float32)
+    return x, g
+
+
+@pytest.mark.parametrize("seed", range(3))
+def test_fit_returns_the_epoch_with_the_lowest_validation_error(seed):
+    rng = np.random.default_rng(seed)
+    train_data, val_data = regression_data(rng, 50), regression_data(rng, 20)
+    model = LinearQ(5)
+    best, history = fit(model, train_data, val_data, 0.05, 8, 16, np.random.default_rng(seed))
+    assert history.shape == (8, 2)
+    # Replay the epochs from the same seed and check each error and the copy kept.
+    shuffle_rng = np.random.default_rng(seed)
+    replay = LinearQ(5)
+    for epoch in range(8):
+        order = shuffle_rng.permutation(50)
+        for start in range(0, 50, 16):
+            batch = order[start : start + 16]
+            replay.update(train_data[0][batch], train_data[1][batch], 0.05)
+        for column, (x, g) in enumerate((train_data, val_data)):
+            assert history[epoch, column] == pytest.approx(np.mean((replay.predict(x) - g) ** 2))
+        if epoch == np.argmin(history[:, 1]):
+            np.testing.assert_array_equal(best.w, replay.w)
+            assert best.b == replay.b
+    np.testing.assert_array_equal(model.w, replay.w)
+    assert best is not model
+
+
+def test_fit_keeps_the_untrained_model_if_no_epoch_improves_on_it():
+    rng = np.random.default_rng(0)
+    train_data = regression_data(rng, 50)
+    val_data = (train_data[0][:20], np.zeros(20, dtype=np.float32))
+    model = LinearQ(5)
+    best, _ = fit(model, train_data, val_data, 0.05, 3, 16, rng)
+    assert not best.w.any() and best.b == 0.0
+    assert model.w.any()

@@ -80,3 +80,17 @@ def test_play_hand_agents_see_only_their_own_cards(seed):
         assert all(isinstance(obs, Observation) for obs in observations)
         assert [len(obs.hand) for obs in observations] == list(range(HAND_SIZE, 0, -1))
         assert all(set(obs.hand) <= set(hands[seat]) for obs in observations)
+
+
+@pytest.mark.parametrize("trump", range(4))
+def test_play_hand_given_trump_replaces_the_choosers_decision(trump):
+    rng = np.random.default_rng(0)
+    state = play_hand(deal(rng), 0, [IllegalTrumpAgent(rng)] * 4, trump=(trump, False))
+    assert (state.trump, state.cricca) == (trump, False)
+    assert len(state.past_tricks) == HAND_SIZE
+
+
+def test_play_hand_rejects_an_illegal_given_trump():
+    rng = np.random.default_rng(0)
+    with pytest.raises(ValueError, match="illegal trump"):
+        play_hand(deal(rng), 0, [RandomAgent(rng)] * 4, trump=(0, True))
