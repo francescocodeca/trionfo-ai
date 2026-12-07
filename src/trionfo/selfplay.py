@@ -8,25 +8,36 @@ import numpy as np
 from trionfo.agents import QAgent, ValueModel, fixed_trump_choice
 from trionfo.cards import NUM_PLAYERS, deal
 from trionfo.encoding import TOTAL_THIRDS, TRUMP_CHOICE_SIZE, encode_trump_choice
-from trionfo.game import chooser_margin, legal_trump_choices, new_hand, team_thirds
+from trionfo.game import (
+    THIRDS_PER_POINT,
+    chooser_margin,
+    legal_trump_choices,
+    new_hand,
+    team_thirds,
+)
 from trionfo.play import play_hand
+
+# Card points of a hand once both teams round down: always 11, as 35 thirds leave 2 over.
+POINTS_PER_HAND = TOTAL_THIRDS // THIRDS_PER_POINT
 
 
 def play_batch(
-    agents: Sequence[QAgent], n_hands: int, rng: np.random.Generator
+    agents: Sequence[QAgent], n_hands: int, rng: np.random.Generator, rounded: bool = False
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Play a batch of hands and pair every decision with its return.
 
-    The return of a card is the thirds taken by its team divided by TOTAL_THIRDS, the same for
-    all the cards of a seat in the hand. The return of a trump choice made with a trump model is
-    the chooser_margin of the hand divided by TOTAL_THIRDS; choices of the fixed rule give no
-    row. The chooser rotates over the hands. The agents' ``chosen`` lists are emptied and their
-    ``trump_row`` reset after each hand.
+    The return of a card is the thirds taken by its team divided by TOTAL_THIRDS, or with
+    ``rounded`` the whole points of its team (thirds rounded down, without the cricca) divided by
+    POINTS_PER_HAND; the same for all the cards of a seat in the hand. The return of a trump
+    choice made with a trump model is the chooser_margin of the hand divided by TOTAL_THIRDS;
+    choices of the fixed rule give no row. The chooser rotates over the hands. The agents'
+    ``chosen`` lists are emptied and their ``trump_row`` reset after each hand.
 
     Args:
         agents: One QAgent per seat, distinct objects sharing the same models.
         n_hands: Number of hands to play.
         rng: Random generator for the deals.
+        rounded: Whether the returns of the cards are in whole points instead of thirds.
 
     Returns:
         The rows of the cards played, shape (40 * n_hands, PAIR_SIZE), and their returns,
@@ -42,10 +53,13 @@ def play_batch(
     rows, returns, trump_rows, trump_returns = [], [], [], []
     for i in range(n_hands):
         state = play_hand(deal(rng), i % NUM_PLAYERS, agents)
-        thirds = team_thirds(state)
+        if rounded:
+            value = [t // THIRDS_PER_POINT / POINTS_PER_HAND for t in team_thirds(state)]
+        else:
+            value = [t / TOTAL_THIRDS for t in team_thirds(state)]
         for seat, agent in enumerate(agents):
             rows.extend(agent.chosen)
-            returns.extend([thirds[seat % 2] / TOTAL_THIRDS] * len(agent.chosen))
+            returns.extend([value[seat % 2]] * len(agent.chosen))
             agent.chosen.clear()
         chooser = agents[state.chooser]
         if chooser.trump_row is not None:
@@ -179,6 +193,7 @@ def train(
     lr: float,
     epsilon: float,
     rng: np.random.Generator,
+    rounded: bool = False,
 ) -> np.ndarray:
     """Train a value model by self-play, one gradient step per batch of hands.
 
@@ -192,6 +207,8 @@ def train(
         lr: Step size of the gradient step.
         epsilon: Exploration probability of the agents during training.
         rng: Random generator for the deals, exploration and ties.
+        rounded: Whether the returns of the cards are in whole points instead of thirds, as in
+            play_batch.
 
     Returns:
         The loss of each batch, measured before its step, shape (n_batches,).
@@ -199,6 +216,6 @@ def train(
     agents = [QAgent(model, epsilon, rng) for _ in range(NUM_PLAYERS)]
     losses = np.empty(n_batches)
     for k in range(n_batches):
-        x, g, _, _ = play_batch(agents, hands_per_batch, rng)
+        x, g, _, _ = play_batch(agents, hands_per_batch, rng, rounded)
         losses[k] = model.update(x, g, lr)
     return losses

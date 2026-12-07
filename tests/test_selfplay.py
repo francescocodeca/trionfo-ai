@@ -6,7 +6,14 @@ import pytest
 from trionfo.agents import QAgent, fixed_trump_choice
 from trionfo.cards import HAND_SIZE, NUM_CARDS, NUM_PLAYERS, NUM_STRENGTHS, NUM_SUITS, deal
 from trionfo.encoding import PAIR_SIZE, TOTAL_THIRDS, TRUMP_CHOICE_SIZE, encode_trump_choice
-from trionfo.game import chooser_margin, legal_trump_choices, new_hand, team_thirds
+from trionfo.game import (
+    CRICCA_POINTS,
+    chooser_margin,
+    hand_points,
+    legal_trump_choices,
+    new_hand,
+    team_thirds,
+)
 from trionfo.linear import LinearQ
 from trionfo.play import play_hand
 from trionfo.selfplay import fit, play_all_trumps, play_batch, train, trump_dataset
@@ -17,12 +24,13 @@ def seat_agents(rng, model=None):
     return [QAgent(model, 0.1, rng) for _ in range(NUM_PLAYERS)]
 
 
+@pytest.mark.parametrize("rounded", [False, True])
 @pytest.mark.parametrize("seed", range(3))
-def test_play_batch_pairs_each_row_with_the_return_of_its_team(seed):
+def test_play_batch_pairs_each_row_with_the_return_of_its_team(seed, rounded):
     n_hands = 3
     rng = np.random.default_rng(seed)
     agents = seat_agents(rng)
-    x, g, _, _ = play_batch(agents, n_hands, rng)
+    x, g, _, _ = play_batch(agents, n_hands, rng, rounded)
     assert x.shape == (NUM_CARDS * n_hands, PAIR_SIZE)
     assert x.dtype == g.dtype == np.float32
     assert all(agent.chosen == [] for agent in agents)
@@ -32,10 +40,16 @@ def test_play_batch_pairs_each_row_with_the_return_of_its_team(seed):
     for i in range(n_hands):
         state = play_hand(deal(rng), i % NUM_PLAYERS, agents)
         thirds = team_thirds(state)
+        # Rounded returns: the points of the score without the cricca, 11 in all.
+        points = list(hand_points(state))
+        if state.cricca:
+            points[state.chooser % 2] -= CRICCA_POINTS
+        assert sum(points) == 11
         for seat, agent in enumerate(agents):
             block = slice(i * NUM_CARDS + seat * HAND_SIZE, i * NUM_CARDS + (seat + 1) * HAND_SIZE)
             np.testing.assert_array_equal(x[block], agent.chosen)
-            assert np.all(g[block] == np.float32(thirds[seat % 2] / TOTAL_THIRDS))
+            expected = points[seat % 2] / 11 if rounded else thirds[seat % 2] / TOTAL_THIRDS
+            assert np.all(g[block] == np.float32(expected))
             agent.chosen.clear()
 
 
@@ -46,18 +60,20 @@ def test_play_batch_rejects_one_agent_on_several_seats():
         play_batch([agent] * NUM_PLAYERS, 1, rng)
 
 
+@pytest.mark.parametrize("rounded", [False, True])
 @pytest.mark.parametrize("seed", range(2))
-def test_train_matches_batches_played_with_the_updated_model(seed):
+def test_train_matches_batches_played_with_the_updated_model(seed, rounded):
     n_batches, hands_per_batch, lr = 3, 2, 0.02
     model = LinearQ(PAIR_SIZE)
-    losses = train(model, n_batches, hands_per_batch, lr, 0.1, np.random.default_rng(seed))
+    rng = np.random.default_rng(seed)
+    losses = train(model, n_batches, hands_per_batch, lr, 0.1, rng, rounded)
     assert losses.shape == (n_batches,)
     # Same steps written out: each batch is played with the weights left by the previous one.
     rng = np.random.default_rng(seed)
     expected = LinearQ(PAIR_SIZE)
     agents = seat_agents(rng, expected)
     for k in range(n_batches):
-        x, g, _, _ = play_batch(agents, hands_per_batch, rng)
+        x, g, _, _ = play_batch(agents, hands_per_batch, rng, rounded)
         assert losses[k] == pytest.approx(expected.update(x, g, lr))
     np.testing.assert_array_equal(model.w, expected.w)
     assert model.b == expected.b
