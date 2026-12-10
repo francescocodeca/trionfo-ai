@@ -13,6 +13,7 @@ from trionfo.agents import (
     fixed_trump_choice,
     heuristic_follow,
     heuristic_lead,
+    ranked_trump_suits,
 )
 from trionfo.cards import NUM_CARDS, NUM_PLAYERS, NUM_STRENGTHS, deal, suit
 from trionfo.cards import card_from_names as card
@@ -84,6 +85,34 @@ def test_fixed_trump_choice_is_legal_and_declares_every_cricca(seed):
     trump, declared = fixed_trump_choice(hand)
     assert (trump, declared) in legal_trump_choices(state)
     assert declared == bool(cricca_suits(hand))
+
+
+@pytest.mark.parametrize(
+    ("hand", "expected"),
+    [
+        (
+            cards(["Fante", "Cavallo", "Re"], "coppe") + cards(["4", "5", "6"], "spade"),
+            [1, 2, 0, 3],
+        ),
+        (
+            cards(["3", "4"], "coppe") + cards(["Asso", "4"], "spade") + cards(["7"], "bastoni"),
+            [1, 2, 3, 0],
+        ),
+    ],
+)
+def test_ranked_trump_suits_examples(hand, expected):
+    assert ranked_trump_suits(tuple(sorted(hand))) == expected
+
+
+@pytest.mark.parametrize("seed", range(20))
+def test_ranked_trump_suits_orders_by_length_and_starts_with_the_fixed_rule(seed):
+    for hand in deal(np.random.default_rng(seed)):
+        ranked = ranked_trump_suits(tuple(hand))
+        lengths = [sum(suit(c) == s for c in hand) for s in ranked]
+        assert sorted(ranked) == list(range(4))
+        assert lengths == sorted(lengths, reverse=True)
+        if not cricca_suits(tuple(hand)):
+            assert ranked[0] == fixed_trump_choice(tuple(hand))[0]
 
 
 @pytest.mark.parametrize(

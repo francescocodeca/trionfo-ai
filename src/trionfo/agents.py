@@ -171,12 +171,32 @@ class FixedTrumpAgent:
         return self.agent.play_card(obs, legal)
 
 
+def ranked_trump_suits(hand: tuple[int, ...]) -> list[int]:
+    """Return the four suits in the fixed rule's order of preference as trump, best first.
+
+    The order ignores the cricca: more cards, then a higher sum of strengths, then the lower suit
+    index. Without a cricca the first suit is the fixed rule's choice.
+
+    Args:
+        hand: Cards held by the chooser.
+
+    Returns:
+        The suit indices 0..3, from the most to the least preferred.
+    """
+
+    def preference(s: int) -> tuple[int, int, int]:
+        cards = [c for c in hand if suit(c) == s]
+        return len(cards), sum(strength(c) for c in cards), -s
+
+    return sorted(range(NUM_SUITS), key=preference, reverse=True)
+
+
 def fixed_trump_choice(hand: tuple[int, ...]) -> tuple[int, bool]:
     """Return the trump choice of the fixed rule, which sees only the chooser's own cards.
 
     With a cricca the chooser always declares it. Among the candidate suits (those with a cricca,
     or all four without one) it prefers more cards, then a higher sum of strengths, then the lower
-    suit index. It never cancels the hand.
+    suit index, in the order of ``ranked_trump_suits``. It never cancels the hand.
 
     Args:
         hand: Cards held by the chooser.
@@ -184,15 +204,11 @@ def fixed_trump_choice(hand: tuple[int, ...]) -> tuple[int, bool]:
     Returns:
         The (trump, cricca) pair, one of the legal trump choices for this hand.
     """
-
-    def preference(s: int) -> tuple[int, int, int]:
-        cards = [c for c in hand if suit(c) == s]
-        return len(cards), sum(strength(c) for c in cards), -s
-
+    ranked = ranked_trump_suits(hand)
     cricche = cricca_suits(hand)
     if cricche:
-        return max(cricche, key=preference), True
-    return max(range(NUM_SUITS), key=preference), False
+        return next(s for s in ranked if s in cricche), True
+    return ranked[0], False
 
 
 def heuristic_lead(obs: Observation, legal: list[int]) -> int:
