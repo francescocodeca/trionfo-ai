@@ -3,12 +3,13 @@
 import numpy as np
 import pytest
 
-from trionfo.agents import QAgent, fixed_trump_choice
+from trionfo.agents import QAgent, fixed_trump_choice, ranked_trump_suits
 from trionfo.cards import HAND_SIZE, NUM_CARDS, NUM_PLAYERS, NUM_STRENGTHS, NUM_SUITS, deal
 from trionfo.encoding import PAIR_SIZE, TOTAL_THIRDS, TRUMP_CHOICE_SIZE, encode_trump_choice
 from trionfo.game import (
     CRICCA_POINTS,
     chooser_margin,
+    cricca_suits,
     hand_points,
     legal_trump_choices,
     new_hand,
@@ -121,6 +122,45 @@ def test_play_batch_without_trump_model_gives_no_trump_rows():
     _, _, x, g = play_batch(seat_agents(rng), 2, rng)
     assert x.shape == (0, TRUMP_CHOICE_SIZE)
     assert g.shape == (0,)
+
+
+class ChooserRecorder(QAgent):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.choices = []
+
+    def play_card(self, obs, legal):
+        if obs.chooser == 0 and len(obs.hand) == HAND_SIZE:
+            self.choices.append((obs.hand, obs.trump))
+        return super().play_card(obs, legal)
+
+
+def chooser_records(n_hands, seed, second_share):
+    rng = np.random.default_rng(seed)
+    model = LinearQ(PAIR_SIZE)
+    agents = [ChooserRecorder(model, 0.1, rng) for _ in range(NUM_PLAYERS)]
+    play_batch(agents, n_hands, rng, second_share=second_share)
+    return [choice for agent in agents for choice in agent.choices]
+
+
+@pytest.mark.parametrize("second_share", [0.0, 1.0])
+@pytest.mark.parametrize("seed", range(3))
+def test_play_batch_with_share_zero_or_one_plays_the_rule_or_its_second_choice(seed, second_share):
+    records = chooser_records(40, seed, second_share)
+    assert len(records) == 40
+    for hand, trump in records:
+        if second_share and not cricca_suits(hand):
+            assert trump == ranked_trump_suits(hand)[1]
+        else:
+            assert trump == fixed_trump_choice(hand)[0]
+
+
+def test_play_batch_imposes_the_second_choice_on_about_the_given_share():
+    records = chooser_records(100, 0, 0.5)
+    second = [
+        trump == ranked_trump_suits(hand)[1] for hand, trump in records if not cricca_suits(hand)
+    ]
+    assert np.mean(second) == pytest.approx(0.5, abs=0.2)
 
 
 SUIT_DEAL = [list(range(NUM_STRENGTHS * s, NUM_STRENGTHS * (s + 1))) for s in range(NUM_SUITS)]

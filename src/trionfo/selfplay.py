@@ -5,12 +5,13 @@ from collections.abc import Sequence
 
 import numpy as np
 
-from trionfo.agents import QAgent, ValueModel, fixed_trump_choice
+from trionfo.agents import QAgent, ValueModel, fixed_trump_choice, ranked_trump_suits
 from trionfo.cards import NUM_PLAYERS, deal
 from trionfo.encoding import TOTAL_THIRDS, TRUMP_CHOICE_SIZE, encode_trump_choice
 from trionfo.game import (
     THIRDS_PER_POINT,
     chooser_margin,
+    cricca_suits,
     legal_trump_choices,
     new_hand,
     team_thirds,
@@ -22,7 +23,11 @@ POINTS_PER_HAND = TOTAL_THIRDS // THIRDS_PER_POINT
 
 
 def play_batch(
-    agents: Sequence[QAgent], n_hands: int, rng: np.random.Generator, rounded: bool = False
+    agents: Sequence[QAgent],
+    n_hands: int,
+    rng: np.random.Generator,
+    rounded: bool = False,
+    second_share: float = 0.0,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Play a batch of hands and pair every decision with its return.
 
@@ -30,20 +35,27 @@ def play_batch(
     ``rounded`` the whole points of its team (thirds rounded down, without the cricca) divided by
     POINTS_PER_HAND; the same for all the cards of a seat in the hand. The return of a trump
     choice made with a trump model is the chooser_margin of the hand divided by TOTAL_THIRDS;
-    choices of the fixed rule give no row. The chooser rotates over the hands. The agents'
-    ``chosen`` lists are emptied and their ``trump_row`` reset after each hand.
+    choices of the fixed rule and imposed trumps give no row. The chooser rotates over the hands.
+    The agents' ``chosen`` lists are emptied and their ``trump_row`` reset after each hand.
+
+    With ``second_share`` above 0, each hand without a cricca is played with probability
+    second_share with the fixed rule's second choice imposed (the suit at place 1 of
+    ranked_trump_suits, no cricca), so that the card model also learns hands with that trump.
+    With 0 no extra random number is drawn, and the hands are the same as before.
 
     Args:
         agents: One QAgent per seat, distinct objects sharing the same models.
         n_hands: Number of hands to play.
-        rng: Random generator for the deals.
+        rng: Random generator for the deals and for imposing the second choice.
         rounded: Whether the returns of the cards are in whole points instead of thirds.
+        second_share: Probability in [0, 1] of imposing the second choice on a hand without a
+            cricca.
 
     Returns:
         The rows of the cards played, shape (40 * n_hands, PAIR_SIZE), and their returns,
         shape (40 * n_hands,); the rows of the trump choices, shape (k, TRUMP_CHOICE_SIZE), and
-        their returns, shape (k,), with k = n_hands with a trump model and 0 without. All
-        float32.
+        their returns, shape (k,), with k the hands whose trump the trump model chose (0
+        without a trump model). All float32.
 
     Raises:
         ValueError: If the same agent object plays more than one seat.
@@ -52,7 +64,12 @@ def play_batch(
         raise ValueError("each seat needs its own QAgent, or its rows get mixed up")
     rows, returns, trump_rows, trump_returns = [], [], [], []
     for i in range(n_hands):
-        state = play_hand(deal(rng), i % NUM_PLAYERS, agents)
+        hands, chooser = deal(rng), i % NUM_PLAYERS
+        hand = tuple(hands[chooser])
+        trump = None
+        if second_share and rng.random() < second_share and not cricca_suits(hand):
+            trump = ranked_trump_suits(hand)[1], False
+        state = play_hand(hands, chooser, agents, trump)
         if rounded:
             value = [t // THIRDS_PER_POINT / POINTS_PER_HAND for t in team_thirds(state)]
         else:
@@ -194,6 +211,7 @@ def train(
     epsilon: float,
     rng: np.random.Generator,
     rounded: bool = False,
+    second_share: float = 0.0,
 ) -> np.ndarray:
     """Train a value model by self-play, one gradient step per batch of hands.
 
@@ -209,6 +227,8 @@ def train(
         rng: Random generator for the deals, exploration and ties.
         rounded: Whether the returns of the cards are in whole points instead of thirds, as in
             play_batch.
+        second_share: Probability of imposing the fixed rule's second choice of trump on a hand
+            without a cricca, as in play_batch.
 
     Returns:
         The loss of each batch, measured before its step, shape (n_batches,).
@@ -216,6 +236,6 @@ def train(
     agents = [QAgent(model, epsilon, rng) for _ in range(NUM_PLAYERS)]
     losses = np.empty(n_batches)
     for k in range(n_batches):
-        x, g, _, _ = play_batch(agents, hands_per_batch, rng, rounded)
+        x, g, _, _ = play_batch(agents, hands_per_batch, rng, rounded, second_share)
         losses[k] = model.update(x, g, lr)
     return losses
