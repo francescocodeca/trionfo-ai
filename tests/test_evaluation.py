@@ -3,8 +3,10 @@
 import numpy as np
 import pytest
 
-from trionfo.agents import HeuristicAgent, RandomAgent, fixed_trump_choice
+from trionfo.agents import HeuristicAgent, RandomAgent, fixed_trump_choice, ranked_trump_suits
+from trionfo.cards import deal
 from trionfo.evaluation import duplicate_differences, mean_confidence_interval
+from trionfo.game import cricca_suits
 
 
 class LowestCardAgent:
@@ -43,6 +45,47 @@ def test_duplicate_differences_are_reproducible_with_the_same_seeds():
         return duplicate_differences(*agents, 50, np.random.default_rng(0))
 
     assert np.array_equal(run(), run())
+
+
+class TrumpRecorder(HeuristicAgent):
+    def __init__(self):
+        self.trumps = set()
+
+    def play_card(self, obs, legal):
+        self.trumps.add(obs.trump)
+        return super().play_card(obs, legal)
+
+
+def second_suit(hand):
+    return None if cricca_suits(hand) else (ranked_trump_suits(hand)[1], False)
+
+
+def test_duplicate_differences_with_the_fixed_rule_imposed_match_the_agents_choice():
+    a, b = HeuristicAgent(), LowestCardAgent()
+    chosen = duplicate_differences(a, b, 200, np.random.default_rng(0))
+    imposed = duplicate_differences(a, b, 200, np.random.default_rng(0), fixed_trump_choice)
+    assert np.array_equal(chosen, imposed)
+
+
+@pytest.mark.parametrize("seed", range(40))
+def test_duplicate_differences_play_the_imposed_trump_and_skip_none(seed):
+    hand = tuple(deal(np.random.default_rng(seed))[0])
+    recorder = TrumpRecorder()
+    diffs = duplicate_differences(
+        recorder, LowestCardAgent(), 1, np.random.default_rng(seed), second_suit
+    )
+    if cricca_suits(hand):
+        assert np.isnan(diffs[0]) and not recorder.trumps
+    else:
+        assert recorder.trumps == {ranked_trump_suits(hand)[1]}
+
+
+def test_duplicate_differences_skip_every_deal_without_playing():
+    recorder = TrumpRecorder()
+    diffs = duplicate_differences(
+        recorder, HeuristicAgent(), 10, np.random.default_rng(0), lambda hand: None
+    )
+    assert np.all(np.isnan(diffs)) and not recorder.trumps
 
 
 def test_mean_confidence_interval_known_values():

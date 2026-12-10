@@ -1,5 +1,7 @@
 """Evaluation of agents against each other over many hands."""
 
+from collections.abc import Callable
+
 import numpy as np
 
 from trionfo.agents import Agent
@@ -12,7 +14,11 @@ Z_95 = 1.96
 
 
 def duplicate_differences(
-    agent_a: Agent, agent_b: Agent, n_deals: int, rng: np.random.Generator
+    agent_a: Agent,
+    agent_b: Agent,
+    n_deals: int,
+    rng: np.random.Generator,
+    trump_rule: Callable[[tuple[int, ...]], tuple[int, bool] | None] | None = None,
 ) -> np.ndarray:
     """Play each deal twice with the teams swapped and return the point difference per deal.
 
@@ -25,17 +31,25 @@ def duplicate_differences(
         agent_b: Agent playing both seats of the second team.
         n_deals: Number of deals; each is played twice.
         rng: Random generator for the deals.
+        trump_rule: Function of the chooser's hand giving the (trump, cricca) pair imposed in
+            both plays, or None to skip the deal; if not given, the chooser's agent decides.
 
     Returns:
         Array of length ``n_deals``: for each deal, A's points minus B's points, averaged over
-        the two plays.
+        the two plays; NaN for a skipped deal, so that runs with the same seed stay aligned.
     """
     diffs = np.empty(n_deals)
     for i in range(n_deals):
         hands = deal(rng)
         chooser = i % NUM_PLAYERS
-        first = hand_points(play_hand(hands, chooser, [agent_a, agent_b] * 2))
-        second = hand_points(play_hand(hands, chooser, [agent_b, agent_a] * 2))
+        trump = None
+        if trump_rule is not None:
+            trump = trump_rule(tuple(hands[chooser]))
+            if trump is None:
+                diffs[i] = np.nan
+                continue
+        first = hand_points(play_hand(hands, chooser, [agent_a, agent_b] * 2, trump))
+        second = hand_points(play_hand(hands, chooser, [agent_b, agent_a] * 2, trump))
         diffs[i] = ((first[0] - first[1]) + (second[1] - second[0])) / 2
     return diffs
 
