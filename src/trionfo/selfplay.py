@@ -6,7 +6,7 @@ from collections.abc import Sequence
 import numpy as np
 
 from trionfo.agents import QAgent, ValueModel, fixed_trump_choice, ranked_trump_suits
-from trionfo.cards import NUM_PLAYERS, deal
+from trionfo.cards import NUM_PLAYERS, deal, deal_around
 from trionfo.encoding import TOTAL_THIRDS, TRUMP_CHOICE_SIZE, encode_trump_choice
 from trionfo.game import (
     THIRDS_PER_POINT,
@@ -125,6 +125,44 @@ def play_all_trumps(
         np.array(margins, dtype=np.float32),
         np.array([choice == fixed for choice in legal]),
     )
+
+
+def redeal_margins(
+    hand: Sequence[int],
+    chooser: int,
+    agents: Sequence[QAgent],
+    n_redeals: int,
+    rng: np.random.Generator,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Play one chooser's hand with every legal trump choice over many deals of the other cards.
+
+    Each redeal keeps the chooser's hand and deals the other cards at random, as the chooser sees
+    them before any card is played; every choice is played on the same redeal, so the columns of
+    a row differ only by the choice. The mean of a column estimates the expected margin of that
+    choice given the chooser's hand alone.
+
+    Args:
+        hand: The chooser's cards.
+        chooser: Seat that chooses trump and leads the first trick.
+        agents: One QAgent per seat, normally with epsilon 0 and keep_rows False.
+        n_redeals: Number of redeals of the other cards.
+        rng: Random generator for the redeals.
+
+    Returns:
+        For each legal choice, in the order of ``legal_trump_choices``: its encode_trump_choice
+        row, shape (k, TRUMP_CHOICE_SIZE); the margins of play_all_trumps on each redeal,
+        shape (n_redeals, k), float32; whether it is the fixed rule's choice, shape (k,), bool.
+
+    Raises:
+        ValueError: If n_redeals is less than 1.
+    """
+    if n_redeals < 1:
+        raise ValueError(f"need at least one redeal, got {n_redeals}")
+    margins = []
+    for _ in range(n_redeals):
+        rows, g, is_fixed = play_all_trumps(deal_around(hand, chooser, rng), chooser, agents)
+        margins.append(g)
+    return rows, np.stack(margins), is_fixed
 
 
 def trump_dataset(

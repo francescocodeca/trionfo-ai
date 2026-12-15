@@ -4,7 +4,15 @@ import numpy as np
 import pytest
 
 from trionfo.agents import QAgent, fixed_trump_choice, ranked_trump_suits
-from trionfo.cards import HAND_SIZE, NUM_CARDS, NUM_PLAYERS, NUM_STRENGTHS, NUM_SUITS, deal
+from trionfo.cards import (
+    HAND_SIZE,
+    NUM_CARDS,
+    NUM_PLAYERS,
+    NUM_STRENGTHS,
+    NUM_SUITS,
+    deal,
+    deal_around,
+)
 from trionfo.encoding import PAIR_SIZE, TOTAL_THIRDS, TRUMP_CHOICE_SIZE, encode_trump_choice
 from trionfo.game import (
     CRICCA_POINTS,
@@ -17,7 +25,14 @@ from trionfo.game import (
 )
 from trionfo.linear import LinearQ
 from trionfo.play import play_hand
-from trionfo.selfplay import fit, play_all_trumps, play_batch, train, trump_dataset
+from trionfo.selfplay import (
+    fit,
+    play_all_trumps,
+    play_batch,
+    redeal_margins,
+    train,
+    trump_dataset,
+)
 
 
 def seat_agents(rng, model=None):
@@ -187,6 +202,31 @@ def test_play_all_trumps_replays_the_deal_with_each_legal_choice(seed, dealt):
         assert (state.trump, state.cricca) == choice
         np.testing.assert_array_equal(x[i], encode_trump_choice(start.hands[chooser], *choice))
         assert g[i] == np.float32(chooser_margin(state) / TOTAL_THIRDS)
+
+
+@pytest.mark.parametrize("seed", range(3))
+def test_redeal_margins_stack_play_all_trumps_over_redeals_of_the_other_cards(seed):
+    n_redeals = 5
+    chooser = seed % NUM_PLAYERS
+    hand = deal(np.random.default_rng(seed))[chooser]
+    agents = seat_agents(np.random.default_rng(seed + 10))
+    x, g, fixed = redeal_margins(hand, chooser, agents, n_redeals, np.random.default_rng(seed))
+    assert g.shape == (n_redeals, len(x))
+    assert g.dtype == np.float32
+    # Replay the same redeals with the same generators and check each row of margins.
+    rng = np.random.default_rng(seed)
+    agents = seat_agents(np.random.default_rng(seed + 10))
+    for i in range(n_redeals):
+        x_i, g_i, fixed_i = play_all_trumps(deal_around(hand, chooser, rng), chooser, agents)
+        np.testing.assert_array_equal(x, x_i)
+        np.testing.assert_array_equal(g[i], g_i)
+        np.testing.assert_array_equal(fixed, fixed_i)
+
+
+def test_redeal_margins_rejects_zero_redeals():
+    hand = deal(np.random.default_rng(0))[0]
+    with pytest.raises(ValueError, match="at least one redeal"):
+        redeal_margins(hand, 0, seat_agents(np.random.default_rng(0)), 0, np.random.default_rng(0))
 
 
 @pytest.mark.parametrize("seed", range(3))

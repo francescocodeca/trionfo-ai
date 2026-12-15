@@ -12,6 +12,7 @@ from trionfo.cards import (
     card_from_names,
     card_name,
     deal,
+    deal_around,
     strength,
     suit,
 )
@@ -86,6 +87,46 @@ def test_deal_gives_every_card_once(seed):
 def test_deal_is_reproducible():
     assert deal(np.random.default_rng(0)) == deal(np.random.default_rng(0))
     assert deal(np.random.default_rng(0)) != deal(np.random.default_rng(1))
+
+
+@pytest.mark.parametrize("seed", range(8))
+@pytest.mark.parametrize("seat", range(NUM_PLAYERS))
+def test_deal_around_keeps_the_hand_and_gives_every_card_once(seed, seat):
+    hand = deal(np.random.default_rng(seed))[0]
+    hands = deal_around(hand[::-1], seat, np.random.default_rng(seed))
+    assert hands[seat] == hand
+    for cards in hands:
+        assert len(cards) == HAND_SIZE
+        assert cards == sorted(cards)
+        assert all(type(card) is int for card in cards)
+    assert sorted(card for cards in hands for card in cards) == list(range(NUM_CARDS))
+
+
+def test_deal_around_is_reproducible_and_ignores_the_order_of_the_hand():
+    hand = deal(np.random.default_rng(0))[1]
+    same = deal_around(hand, 1, np.random.default_rng(0))
+    assert deal_around(hand[::-1], 1, np.random.default_rng(0)) == same
+    assert deal_around(hand, 1, np.random.default_rng(1)) != same
+
+
+def test_deal_around_sends_each_other_card_to_each_other_seat_a_third_of_the_time():
+    hand = deal(np.random.default_rng(0))[2]
+    rng = np.random.default_rng(1)
+    counts = np.zeros((NUM_CARDS, NUM_PLAYERS))
+    for _ in range(3000):
+        for seat, cards in enumerate(deal_around(hand, 2, rng)):
+            counts[cards, seat] += 1
+    others = [card for card in range(NUM_CARDS) if card not in hand]
+    assert np.all(counts[hand, 2] == 3000)
+    assert np.allclose(counts[others][:, [0, 1, 3]] / 3000, 1 / 3, atol=0.05)
+
+
+@pytest.mark.parametrize(
+    "hand", [list(range(9)), [0] + list(range(9)), list(range(31, 41)), list(range(11))]
+)
+def test_deal_around_rejects_a_hand_that_is_not_ten_distinct_cards(hand):
+    with pytest.raises(ValueError, match="distinct cards"):
+        deal_around(hand, 0, np.random.default_rng(0))
 
 
 def test_card_from_names_inverts_card_name():
