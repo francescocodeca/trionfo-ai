@@ -5,7 +5,11 @@ import pytest
 
 from trionfo.agents import HeuristicAgent, RandomAgent, fixed_trump_choice, ranked_trump_suits
 from trionfo.cards import deal
-from trionfo.evaluation import duplicate_differences, mean_confidence_interval
+from trionfo.evaluation import (
+    duplicate_differences,
+    mean_confidence_interval,
+    team_duplicate_differences,
+)
 from trionfo.game import cricca_suits
 
 
@@ -86,6 +90,34 @@ def test_duplicate_differences_skip_every_deal_without_playing():
         recorder, HeuristicAgent(), 10, np.random.default_rng(0), lambda hand: None
     )
     assert np.all(np.isnan(diffs)) and not recorder.trumps
+
+
+class SeatRecorder(HeuristicAgent):
+    def __init__(self):
+        self.seats = []
+
+    def play_card(self, obs, legal):
+        self.seats.append(-obs.chooser % 4)
+        return super().play_card(obs, legal)
+
+
+def test_team_duplicate_differences_keep_each_agent_in_its_place_in_the_team():
+    a0, b0, a1, b1 = (SeatRecorder() for _ in range(4))
+    team_duplicate_differences((a0, a1), (b0, b1), 1, np.random.default_rng(0))
+    assert [list(dict.fromkeys(agent.seats)) for agent in (a0, b0, a1, b1)] == [
+        [0, 1],
+        [1, 0],
+        [2, 3],
+        [3, 2],
+    ]
+
+
+def test_team_duplicate_differences_of_mixed_teams_change_sign_when_the_teams_swap():
+    mixed, other = (HeuristicAgent(), LowestCardAgent()), (LowestCardAgent(), LowestCardAgent())
+    ab = team_duplicate_differences(mixed, other, 100, np.random.default_rng(0))
+    ba = team_duplicate_differences(other, mixed, 100, np.random.default_rng(0))
+    assert np.array_equal(ab, -ba)
+    assert np.any(ab != 0)
 
 
 def test_mean_confidence_interval_known_values():
