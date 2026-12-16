@@ -52,10 +52,10 @@ def play_batch(
             cricca.
 
     Returns:
-        The rows of the cards played, shape (40 * n_hands, PAIR_SIZE), and their returns,
-        shape (40 * n_hands,); the rows of the trump choices, shape (k, TRUMP_CHOICE_SIZE), and
-        their returns, shape (k,), with k the hands whose trump the trump model chose (0
-        without a trump model). All float32.
+        The rows of the cards played by the agents that keep rows, shape (10 * n_hands * kept
+        seats, PAIR_SIZE), and their returns, shape (10 * n_hands * kept seats,); the rows of
+        the trump choices, shape (k, TRUMP_CHOICE_SIZE), and their returns, shape (k,), with k
+        the hands whose trump the trump model chose (0 without a trump model). All float32.
 
     Raises:
         ValueError: If the same agent object plays more than one seat.
@@ -250,11 +250,14 @@ def train(
     rng: np.random.Generator,
     rounded: bool = False,
     second_share: float = 0.0,
+    opponent: ValueModel | None = None,
 ) -> np.ndarray:
     """Train a value model by self-play, one gradient step per batch of hands.
 
     Four QAgents share the model, so each batch is played with the weights updated by the
-    previous one.
+    previous one. With an opponent, seats 1 and 3 are played by it instead, frozen: greedy
+    (epsilon 0), never updated and without rows, so the model learns only from seats 0 and 2
+    (an approximate best response to the opponent).
 
     Args:
         model: Value model, updated in place.
@@ -267,11 +270,21 @@ def train(
             play_batch.
         second_share: Probability of imposing the fixed rule's second choice of trump on a hand
             without a cricca, as in play_batch.
+        opponent: Frozen value model of seats 1 and 3; None for self-play. Must not be the
+            model itself.
 
     Returns:
         The loss of each batch, measured before its step, shape (n_batches,).
+
+    Raises:
+        ValueError: If the opponent is the model itself, which would then learn.
     """
+    if opponent is model:
+        raise ValueError("the opponent must be a separate frozen copy of the model")
     agents = [QAgent(model, epsilon, rng) for _ in range(NUM_PLAYERS)]
+    if opponent is not None:
+        agents[1] = QAgent(opponent, 0.0, rng, keep_rows=False)
+        agents[3] = QAgent(opponent, 0.0, rng, keep_rows=False)
     losses = np.empty(n_batches)
     for k in range(n_batches):
         x, g, _, _ = play_batch(agents, hands_per_batch, rng, rounded, second_share)

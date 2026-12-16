@@ -288,3 +288,37 @@ def test_fit_keeps_the_untrained_model_if_no_epoch_improves_on_it():
     best, _ = fit(model, train_data, val_data, 0.05, 3, 16, rng)
     assert not best.w.any() and best.b == 0.0
     assert model.w.any()
+
+
+@pytest.mark.parametrize("seed", range(2))
+def test_train_against_an_opponent_learns_only_from_seats_0_and_2(seed):
+    n_batches, hands_per_batch, lr = 3, 2, 0.02
+    opponent = LinearQ(PAIR_SIZE)
+    opponent.w = np.random.default_rng(99).normal(size=PAIR_SIZE).astype(np.float32)
+    frozen_w, frozen_b = opponent.w.copy(), opponent.b
+    model = LinearQ(PAIR_SIZE)
+    rng = np.random.default_rng(seed)
+    losses = train(model, n_batches, hands_per_batch, lr, 0.1, rng, opponent=opponent)
+    np.testing.assert_array_equal(opponent.w, frozen_w)
+    assert opponent.b == frozen_b
+    # Same steps written out: greedy opponent without rows on seats 1 and 3.
+    rng = np.random.default_rng(seed)
+    expected = LinearQ(PAIR_SIZE)
+    agents = [
+        QAgent(expected, 0.1, rng),
+        QAgent(opponent, 0.0, rng, keep_rows=False),
+        QAgent(expected, 0.1, rng),
+        QAgent(opponent, 0.0, rng, keep_rows=False),
+    ]
+    for k in range(n_batches):
+        x, g, _, _ = play_batch(agents, hands_per_batch, rng)
+        assert x.shape == (2 * HAND_SIZE * hands_per_batch, PAIR_SIZE)
+        assert losses[k] == pytest.approx(expected.update(x, g, lr))
+    np.testing.assert_array_equal(model.w, expected.w)
+    assert model.b == expected.b
+
+
+def test_train_rejects_the_model_as_its_own_opponent():
+    model = LinearQ(PAIR_SIZE)
+    with pytest.raises(ValueError, match="separate frozen copy"):
+        train(model, 1, 1, 0.02, 0.1, np.random.default_rng(0), opponent=model)
