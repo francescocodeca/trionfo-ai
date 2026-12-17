@@ -21,12 +21,25 @@ MIN_UNSEEN_TO_LOAD = 4
 
 
 class Agent(Protocol):
-    """Interface of a player: one decision for trump and one for each card.
+    """Interface of a player: whether to cancel, one decision for trump and one for each card.
 
     An agent keeps no memory of the hand in progress: each decision depends only on what it
     receives, and the observation already holds the whole history of play. It may keep state
     across hands, such as a random generator or a network.
     """
+
+    def cancel_hand(self, hand: tuple[int, ...]) -> bool:
+        """Return whether the chooser cancels the hand instead of choosing trump.
+
+        It is asked only when cancelling is legal, before the trump choice.
+
+        Args:
+            hand: Cards held by the chooser.
+
+        Returns:
+            True to cancel the hand, False to play it.
+        """
+        ...
 
     def choose_trump(
         self, hand: tuple[int, ...], legal: list[tuple[int, bool]]
@@ -100,6 +113,17 @@ class RandomAgent:
         """
         self.rng = rng
 
+    def cancel_hand(self, hand: tuple[int, ...]) -> bool:
+        """Return False: this agent never cancels a hand.
+
+        Args:
+            hand: Cards held by the chooser; not used.
+
+        Returns:
+            False.
+        """
+        return False
+
     def choose_trump(
         self, hand: tuple[int, ...], legal: list[tuple[int, bool]]
     ) -> tuple[int, bool]:
@@ -143,6 +167,17 @@ class FixedTrumpAgent:
             agent: Agent that plays the cards.
         """
         self.agent = agent
+
+    def cancel_hand(self, hand: tuple[int, ...]) -> bool:
+        """Return False: this agent never cancels a hand.
+
+        Args:
+            hand: Cards held by the chooser; not used.
+
+        Returns:
+            False.
+        """
+        return False
 
     def choose_trump(
         self, hand: tuple[int, ...], legal: list[tuple[int, bool]]
@@ -320,6 +355,17 @@ class HeuristicAgent:
     deterministic and keeps no state.
     """
 
+    def cancel_hand(self, hand: tuple[int, ...]) -> bool:
+        """Return False: this agent never cancels a hand.
+
+        Args:
+            hand: Cards held by the chooser; not used.
+
+        Returns:
+            False.
+        """
+        return False
+
     def choose_trump(
         self, hand: tuple[int, ...], legal: list[tuple[int, bool]]
     ) -> tuple[int, bool]:
@@ -398,6 +444,17 @@ class QAgent:
         self.trump_epsilon = trump_epsilon
         self.chosen: list[np.ndarray] = []
         self.trump_row: np.ndarray | None = None
+
+    def cancel_hand(self, hand: tuple[int, ...]) -> bool:
+        """Return False: this agent never cancels a hand.
+
+        Args:
+            hand: Cards held by the chooser; not used.
+
+        Returns:
+            False.
+        """
+        return False
 
     def choose_trump(
         self, hand: tuple[int, ...], legal: list[tuple[int, bool]]

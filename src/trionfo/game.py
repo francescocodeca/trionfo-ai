@@ -44,6 +44,8 @@ class HandState:
         leader: Seat that led the current trick.
         trick: Cards played on the current trick, in play order.
         past_tricks: Completed tricks, in order, each as (leader, cards in play order).
+        cancelled: Whether the chooser cancelled the hand; then no trump is chosen and no card
+            is played.
     """
 
     hands: tuple[tuple[int, ...], ...]
@@ -53,6 +55,7 @@ class HandState:
     leader: int
     trick: tuple[int, ...]
     past_tricks: tuple[tuple[int, tuple[int, ...]], ...]
+    cancelled: bool
 
 
 @dataclass(frozen=True)
@@ -101,7 +104,8 @@ def new_hand(hands: list[list[int]], chooser: int) -> HandState:
         chooser: Seat that chooses trump and leads the first trick.
 
     Returns:
-        The initial state: no trump, no cricca, no card played, ``chooser`` to lead.
+        The initial state: no trump, no cricca, no card played, not cancelled, ``chooser`` to
+        lead.
     """
     return HandState(
         hands=tuple(tuple(sorted(hand)) for hand in hands),
@@ -111,6 +115,7 @@ def new_hand(hands: list[list[int]], chooser: int) -> HandState:
         leader=chooser,
         trick=(),
         past_tricks=(),
+        cancelled=False,
     )
 
 
@@ -161,6 +166,21 @@ def can_cancel(state: HandState) -> bool:
     """
     hand = state.hands[state.chooser]
     return sum(CARD_POINTS[strength(c)] for c in hand) <= CANCEL_MAX_THIRDS
+
+
+def cancel(state: HandState) -> HandState:
+    """Return the state after the chooser cancels the hand.
+
+    The cancellation is assumed legal; legality is defined by can_cancel. A cancelled hand ends
+    at once: no trump, no card played, no points to either team.
+
+    Args:
+        state: State at the start of the hand, before trump is chosen.
+
+    Returns:
+        The new state, equal to ``state`` except that it is cancelled.
+    """
+    return replace(state, cancelled=True)
 
 
 def choose_trump(state: HandState, trump: int, cricca: bool) -> HandState:
@@ -269,14 +289,16 @@ def team_thirds(state: HandState) -> tuple[int, int]:
     """Return the thirds of a point taken by each team in a finished hand.
 
     Each trick's card points go to the team of its winner; the winner of the last trick also gets
-    LAST_TRICK_THIRDS. The two values always add up to 35.
+    LAST_TRICK_THIRDS. The two values add up to 35; a cancelled hand gives no thirds to either.
 
     Args:
-        state: State at the end of the hand, with all ten tricks played.
+        state: State at the end of the hand, with all ten tricks played, or a cancelled hand.
 
     Returns:
         Thirds of team 0 (seats 0 and 2) and of team 1 (seats 1 and 3).
     """
+    if state.cancelled:
+        return 0, 0
     thirds = [0, 0]
     for leader, cards in state.past_tricks:
         winner = (leader + trick_winner(list(cards), state.trump)) % NUM_PLAYERS
@@ -289,10 +311,10 @@ def hand_points(state: HandState) -> tuple[int, int]:
     """Return the points scored by each team in a finished hand.
 
     Each team rounds its thirds down to whole points; a declared cricca adds CRICCA_POINTS to the
-    chooser's team. The two values add up to 11, or 14 with a cricca.
+    chooser's team. The two values add up to 11, or 14 with a cricca, or 0 for a cancelled hand.
 
     Args:
-        state: State at the end of the hand, with all ten tricks played.
+        state: State at the end of the hand, with all ten tricks played, or a cancelled hand.
 
     Returns:
         Points of team 0 (seats 0 and 2) and of team 1 (seats 1 and 3).
@@ -307,10 +329,10 @@ def chooser_margin(state: HandState) -> int:
     """Return how many thirds of a point the chooser's team scored more than the other team.
 
     Card points and the last trick count as in team_thirds; a declared cricca adds
-    CRICCA_POINTS * THIRDS_PER_POINT thirds to the chooser's team.
+    CRICCA_POINTS * THIRDS_PER_POINT thirds to the chooser's team. A cancelled hand has margin 0.
 
     Args:
-        state: State at the end of the hand, with all ten tricks played.
+        state: State at the end of the hand, with all ten tricks played, or a cancelled hand.
 
     Returns:
         The margin in thirds, from -35 to 35 + CRICCA_POINTS * THIRDS_PER_POINT.

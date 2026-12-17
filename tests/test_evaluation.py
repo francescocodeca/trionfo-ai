@@ -14,6 +14,9 @@ from trionfo.game import cricca_suits
 
 
 class LowestCardAgent:
+    def cancel_hand(self, hand):
+        return False
+
     def choose_trump(self, hand, legal):
         return fixed_trump_choice(hand)
 

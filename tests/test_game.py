@@ -9,6 +9,7 @@ from trionfo.cards import NUM_CARDS, NUM_SUITS, SUIT_NAMES, deal
 from trionfo.cards import card_from_names as card
 from trionfo.game import (
     can_cancel,
+    cancel,
     choose_trump,
     chooser_margin,
     cricca_suits,
@@ -50,6 +51,7 @@ def test_new_hand_starts_empty_with_chooser_to_lead(chooser):
     assert state.leader == chooser
     assert state.trump is None
     assert state.cricca is False
+    assert state.cancelled is False
     assert state.trick == ()
     assert state.past_tricks == ()
 
@@ -137,6 +139,22 @@ def test_can_cancel_counts_only_card_points_of_the_chooser(chooser_cards, expect
     hands = [chooser_cards, others, [], []]
     assert can_cancel(new_hand(hands, 0)) is expected
     assert can_cancel(new_hand(hands, 1)) is False
+
+
+@pytest.mark.parametrize("chooser", range(4))
+def test_cancel_sets_only_cancelled(chooser):
+    before = new_hand(deal(np.random.default_rng(0)), chooser)
+    after = cancel(before)
+    assert after.cancelled is True
+    assert replace(after, cancelled=False) == before
+
+
+@pytest.mark.parametrize("seed", range(20))
+def test_cancelled_hand_scores_nothing(seed):
+    state = cancel(new_hand(deal(np.random.default_rng(seed)), seed % 4))
+    assert team_thirds(state) == (0, 0)
+    assert hand_points(state) == (0, 0)
+    assert chooser_margin(state) == 0
 
 
 @pytest.mark.parametrize("trump", range(NUM_SUITS))

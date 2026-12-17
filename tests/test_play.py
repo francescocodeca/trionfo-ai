@@ -6,7 +6,7 @@ import pytest
 from trionfo.agents import FixedTrumpAgent, RandomAgent
 from trionfo.cards import HAND_SIZE, NUM_CARDS, deal
 from trionfo.cards import card_from_names as card
-from trionfo.game import Observation, hand_points, team_thirds
+from trionfo.game import Observation, can_cancel, hand_points, new_hand, team_thirds
 from trionfo.play import play_hand
 
 
@@ -94,3 +94,53 @@ def test_play_hand_rejects_an_illegal_given_trump():
     rng = np.random.default_rng(0)
     with pytest.raises(ValueError, match="illegal trump"):
         play_hand(deal(rng), 0, [RandomAgent(rng)] * 4, trump=(0, True))
+
+
+class CancellingAgent(RandomAgent):
+    def __init__(self, rng):
+        super().__init__(rng)
+        self.asked = []
+
+    def cancel_hand(self, hand):
+        self.asked.append(hand)
+        return True
+
+
+def worthless_deal(chooser):
+    worthless = [10 * s + f for s in range(4) for f in range(4)]
+    rest = [c for c in range(NUM_CARDS) if c not in worthless[:10]]
+    others = [rest[i : i + 10] for i in range(0, 30, 10)]
+    return others[:chooser] + [worthless[:10]] + others[chooser:]
+
+
+@pytest.mark.parametrize("chooser", range(4))
+def test_play_hand_ends_a_hand_the_chooser_cancels(chooser):
+    hands = worthless_deal(chooser)
+    agent = CancellingAgent(np.random.default_rng(0))
+    state = play_hand(hands, chooser, [agent] * 4)
+    assert agent.asked == [tuple(hands[chooser])]
+    assert state.cancelled is True
+    assert state.trump is None
+    assert state.past_tricks == ()
+    assert hand_points(state) == (0, 0)
+
+
+def test_play_hand_with_a_given_trump_never_asks_to_cancel():
+    hands = worthless_deal(0)
+    agent = CancellingAgent(np.random.default_rng(0))
+    state = play_hand(hands, 0, [agent] * 4, trump=(0, False))
+    assert agent.asked == []
+    assert state.cancelled is False
+    assert len(state.past_tricks) == HAND_SIZE
+
+
+@pytest.mark.parametrize("seed", range(40))
+def test_play_hand_asks_to_cancel_only_when_legal(seed):
+    rng = np.random.default_rng(seed)
+    hands, chooser = deal(rng), seed % 4
+    agent = CancellingAgent(rng)
+    state = play_hand(hands, chooser, [agent] * 4)
+    cancellable = can_cancel(new_hand(hands, chooser))
+    assert agent.asked == ([tuple(sorted(hands[chooser]))] if cancellable else [])
+    assert state.cancelled is cancellable
+    assert len(state.past_tricks) == (0 if cancellable else HAND_SIZE)
