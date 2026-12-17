@@ -7,6 +7,7 @@ import pytest
 
 from trionfo.agents import (
     CANCEL_MAX_TRUMPS,
+    CancelModelAgent,
     CancelRuleAgent,
     FixedTrumpAgent,
     HeuristicAgent,
@@ -466,6 +467,26 @@ def test_cancel_rule_agent_plays_like_the_wrapped_agent_when_it_does_not_cancel(
     assert wrapped.cancelled is should_cancel
     if not should_cancel:
         assert wrapped == plain
+
+
+@pytest.mark.parametrize(("offset", "cancelled"), [(-0.1, True), (0.1, False)])
+def test_cancel_model_agent_cancels_a_worthless_hand_when_the_estimate_is_below_zero(
+    offset, cancelled
+):
+    chooser_hand = [NUM_STRENGTHS * s + f for s, n in enumerate((4, 2, 2, 2)) for f in range(n)]
+    rest = [c for c in range(NUM_CARDS) if c not in chooser_hand]
+    hands = [chooser_hand, rest[:10], rest[10:20], rest[20:]]
+    agent = CancelModelAgent(HeuristicAgent(), trump_count_model(0.0, offset))
+    assert play_hand(hands, 0, [agent] * 4).cancelled is cancelled
+
+
+@pytest.mark.parametrize("seed", range(200))
+def test_cancel_model_agent_with_the_rule_as_model_plays_like_cancel_rule_agent(seed):
+    hands, chooser = deal(np.random.default_rng(seed)), seed % 4
+    model = trump_count_model(1.0, -(CANCEL_MAX_TRUMPS + 0.5))
+    with_model = play_hand(hands, chooser, [CancelModelAgent(HeuristicAgent(), model)] * 4)
+    with_rule = play_hand(hands, chooser, [CancelRuleAgent(HeuristicAgent())] * 4)
+    assert with_model == with_rule
 
 
 def opening_obs(seed):

@@ -265,6 +265,65 @@ class CancelRuleAgent:
         return self.agent.play_card(obs, legal)
 
 
+class CancelModelAgent:
+    """Agent that cancels with a trump head and leaves trump and cards to another agent.
+
+    The twin of CancelRuleAgent: swapping one wrapper for the other changes only the cancel
+    decision, so the two can be compared on the same hands.
+
+    Attributes:
+        agent: Agent that chooses trump and plays the cards; its own cancel decision is never used.
+        model: Value model giving the estimated margin of each encode_trump_choice row.
+    """
+
+    def __init__(self, agent: Agent, model: ValueModel) -> None:
+        """Initialize the wrapper.
+
+        Args:
+            agent: Agent that chooses trump and plays the cards.
+            model: Value model giving the estimated margin of each encode_trump_choice row.
+        """
+        self.agent = agent
+        self.model = model
+
+    def cancel_hand(self, hand: tuple[int, ...]) -> bool:
+        """Return the decision of the trump head, as given by model_cancel.
+
+        Args:
+            hand: Cards held by the chooser.
+
+        Returns:
+            True to cancel the hand, False to play it.
+        """
+        return model_cancel(self.model, hand)
+
+    def choose_trump(
+        self, hand: tuple[int, ...], legal: list[tuple[int, bool]]
+    ) -> tuple[int, bool]:
+        """Return the trump choice of the wrapped agent.
+
+        Args:
+            hand: Cards held by the chooser.
+            legal: The legal (trump, cricca) pairs, as returned by ``legal_trump_choices``.
+
+        Returns:
+            One of the pairs in ``legal``.
+        """
+        return self.agent.choose_trump(hand, legal)
+
+    def play_card(self, obs: Observation, legal: list[int]) -> int:
+        """Return the card chosen by the wrapped agent.
+
+        Args:
+            obs: What the agent can see of the hand.
+            legal: The playable cards, as returned by ``legal_plays``.
+
+        Returns:
+            One of the cards in ``legal``.
+        """
+        return self.agent.play_card(obs, legal)
+
+
 def ranked_trump_suits(hand: tuple[int, ...]) -> list[int]:
     """Return the four suits in the fixed rule's order of preference as trump, best first.
 
