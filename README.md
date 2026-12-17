@@ -148,7 +148,7 @@ possible trump. The agent uses it for both decisions, each compared with a fixed
 - **Trump choice:** the agent picks the trump with the highest $Q_\phi(h, t)$. It chooses as well
   as the simple rule "the longest suit" (+0.009 ± 0.041 points of margin) and agrees with it in
   over 90% of hands, but does not beat it (see [What did not work](#what-did-not-work)).
-- **Cancelling:** the agent cancels when $Q_\phi(h, t_\text{rule}) < 0$, the estimate for the
+- **Cancelling:** the agent cancels when $Q_\phi(h, t_\text{rule}) \lt 0$, the estimate for the
   rule's trump. On new hands where cancelling is allowed, this beats a fixed rule
   tuned on earlier data ("cancel if the trump suit has only 3 cards") by **+0.21 ± 0.03** points
   per hand.
@@ -169,7 +169,7 @@ with a confidence interval.
   teams. With the heuristic against the random player, this cuts the standard deviation per deal
   from 3.02 to 2.48 points: about 1.5 times fewer deals for the same interval.
 - **Statistics.** The deal is the statistical unit: the per-deal differences are independent,
-  and the 95% interval is $\bar{x} \pm 1.96 \, s / \sqrt{n}$ over a few thousand deals. Agents
+  and the 95% interval is $\bar{x} \pm 1.96 \frac{s}{\sqrt{n}}$ over a few thousand deals. Agents
   play greedily ($\varepsilon = 0$) when evaluated.
 - **One thing at a time.** To measure the card play alone, every agent chooses trump with the
   same fixed rule; when two training variants are compared, both play the same deals against the
