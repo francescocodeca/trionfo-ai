@@ -21,6 +21,9 @@ dev = [
     "matplotlib",
     "ipykernel",
 ]
+env = [
+    "pettingzoo>=1.25",
+]
 
 [tool.setuptools.packages.find]
 where = ["src"]
