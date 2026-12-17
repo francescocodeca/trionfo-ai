@@ -340,3 +340,42 @@ for agent in env.agent_iter():
 
 It prints the final reward of each agent, for example `player_0 3.0` and `player_1 -3.0`.
 PettingZoo is an optional dependency: install it with `pip install -e ".[env]"`.
+
+## Repository structure
+
+```text
+src/trionfo/
+    cards.py         card encoding, names, points, dealing
+    rules.py         legal cards and winner of a trick
+    game.py          state of a hand, its transitions, scoring and each player's observation
+    knowledge.py     exact deductions from an observation (voids, sure winners, suit ranges)
+    agents.py        agent interface, random and heuristic agents, fixed rules, Q-value agent
+    encoding.py      state, card and state-card features for the value models
+    linear.py        linear Q-value model with hand-written gradient steps (numpy)
+    torch_q.py       the same interface in PyTorch, with a one-hidden-layer network
+    selfplay.py      self-play data collection, training, datasets for the trump head
+    play.py          game loop: plays a hand between four agents, checking every action
+    evaluation.py    duplicate-format comparisons and confidence intervals
+    env.py           PettingZoo environment
+tests/               one test file per module
+notebooks/           experiments, in order
+    01_heuristic_vs_random     reference opponents
+    02_linear_selfplay         linear Q in self-play
+    03_hidden_selfplay         neural network, with and without the state-card features
+    04_long_training           200,000 hands, three seeds, branches from a checkpoint
+    05_trump_head              trump head on a frozen card network
+    06_rounded_return          training on whole points instead of thirds
+    07_trump_shift             forcing the second-choice trump, card network trained with it
+    08_trump_head_fresh        trump head on that network
+    09_cross_play              partners from different training runs
+    10_trump_redeal            how much a trump choice from one's own hand can gain
+    11_best_response           exploitability of the trained network
+    12_cancel_redeal           value of playing a cancellable hand, fixed cancel rule
+    13_cancel_head             learned cancel decision
+    14_complete_agent          complete agent against the heuristic, 10,000 deals
+pyproject.toml       package, optional dependencies, ruff and pytest settings
+environment.yml      conda environment (Python 3.12)
+```
+
+Trained models (`checkpoints/`) and generated data (`runs/`) are not in the repository; the
+notebooks recreate them.
