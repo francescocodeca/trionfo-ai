@@ -2,13 +2,16 @@
 
 import numpy as np
 import pytest
+from pettingzoo.test import api_test
 
+from trionfo.agents import CancelRuleAgent, HeuristicAgent, fixed_cancel
 from trionfo.cards import HAND_SIZE, NUM_CARDS, NUM_PLAYERS, NUM_SUITS, deal, suit
 from trionfo.cards import card_from_names as card
 from trionfo.env import (
     CANCEL_ACTION,
     NUM_ACTIONS,
     OBSERVATION_SIZE,
+    TrionfoEnv,
     action_mask,
     encode_observation,
     trump_action,
@@ -16,12 +19,15 @@ from trionfo.env import (
 from trionfo.game import (
     can_cancel,
     choose_trump,
+    first_chooser,
+    hand_points,
     legal_plays,
     legal_trump_choices,
     new_hand,
     observation,
     play,
 )
+from trionfo.play import play_hand
 
 SEAT_START = NUM_CARDS + NUM_SUITS + NUM_PLAYERS + 1
 TRICK_START = SEAT_START + NUM_PLAYERS * NUM_CARDS
@@ -126,3 +132,81 @@ def test_action_mask_offers_the_cricca_and_cancel_only_when_legal():
     assert mask[trump_action(suit(card("3", "spade")), True)] == 1
     assert mask[trump_action(suit(card("3", "coppe")), True)] == 0
     assert mask[CANCEL_ACTION] == 0
+
+
+def test_trionfo_env_passes_the_pettingzoo_api_test():
+    api_test(TrionfoEnv(), num_cycles=1000, verbose_progress=False)
+
+
+def run_env(env, agents):
+    # Play one hand: each agent decides from the engine Observation in its info only.
+    rewards = {}
+    for name in env.agent_iter():
+        _, reward, termination, truncation, info = env.last()
+        if termination or truncation:
+            rewards[name] = reward
+            env.step(None)
+            continue
+        obs, mask = info["observation"], env.observe(name)["action_mask"]
+        agent = agents[env.possible_agents.index(name)]
+        if obs.trump is not None:
+            env.step(agent.play_card(obs, np.flatnonzero(mask).tolist()))
+        elif mask[CANCEL_ACTION] and agent.cancel_hand(obs.hand):
+            env.step(CANCEL_ACTION)
+        else:
+            legal = [
+                divmod(a - NUM_CARDS, 2) for a in np.flatnonzero(mask[NUM_CARDS:CANCEL_ACTION])
+            ]
+            legal = [(s, bool(c)) for s, c in legal]
+            env.step(trump_action(*agent.choose_trump(obs.hand, legal)))
+    return rewards
+
+
+@pytest.mark.parametrize("seed", range(100))
+def test_trionfo_env_plays_like_play_hand_and_rewards_the_point_margin(seed):
+    agents = [CancelRuleAgent(HeuristicAgent())] * NUM_PLAYERS
+    env = TrionfoEnv()
+    env.reset(seed=seed, options={"chooser": seed % NUM_PLAYERS})
+    hands = [list(hand) for hand in env.state.hands]
+    rewards = run_env(env, agents)
+    assert env.state == play_hand(hands, seed % NUM_PLAYERS, agents)
+    points = hand_points(env.state)
+    margin = points[0] - points[1]
+    assert rewards == {
+        "player_0": margin,
+        "player_1": -margin,
+        "player_2": margin,
+        "player_3": -margin,
+    }
+    assert not env.agents
+
+
+def test_trionfo_env_gives_zero_to_everyone_for_a_cancelled_hand():
+    agents = [CancelRuleAgent(HeuristicAgent())] * NUM_PLAYERS
+    env = TrionfoEnv()
+    for seed in range(1000):
+        env.reset(seed=seed)
+        if can_cancel(env.state) and fixed_cancel(env.state.hands[env.state.chooser]):
+            break
+    assert run_env(env, agents) == {name: 0.0 for name in env.possible_agents}
+    assert env.state.cancelled
+
+
+@pytest.mark.parametrize("seed", range(20))
+def test_trionfo_env_reset_deals_by_seed_and_the_holder_of_the_4_of_denari_chooses(seed):
+    env = TrionfoEnv()
+    env.reset(seed=seed)
+    first = env.state
+    env.reset(seed=seed)
+    assert env.state == first
+    assert env.state == new_hand(deal(np.random.default_rng(seed)), first.chooser)
+    assert env.agent_selection == f"player_{first_chooser([list(h) for h in first.hands])}"
+
+
+def test_trionfo_env_rejects_an_illegal_action_and_shows_the_mask_only_to_the_agent_to_act():
+    env = TrionfoEnv()
+    env.reset(seed=0)
+    for name in env.possible_agents:
+        assert env.observe(name)["action_mask"].any() == (name == env.agent_selection)
+    with pytest.raises(ValueError):
+        env.step(0)
