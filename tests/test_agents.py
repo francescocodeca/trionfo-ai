@@ -16,6 +16,7 @@ from trionfo.agents import (
     fixed_trump_choice,
     heuristic_follow,
     heuristic_lead,
+    model_cancel,
     ranked_trump_suits,
 )
 from trionfo.cards import NUM_CARDS, NUM_PLAYERS, NUM_STRENGTHS, deal, suit
@@ -143,6 +144,35 @@ def test_fixed_cancel_on_cancellable_hands_depends_on_the_longest_suit(seed):
             continue
         longest = max(sum(suit(c) == s for c in hand) for s in range(4))
         assert fixed_cancel(tuple(hand)) is (longest <= CANCEL_MAX_TRUMPS)
+
+
+def trump_count_model(sign, offset):
+    # Estimate of a choice = sign * (cards of the candidate trump suit) + offset.
+    model = LinearQ(TRUMP_CHOICE_SIZE)
+    model.w[:NUM_STRENGTHS] = sign
+    model.b = offset
+    return model
+
+
+@pytest.mark.parametrize(("offset", "cancelled"), [(-0.1, True), (0.1, False)])
+def test_model_cancel_cancels_when_the_estimate_is_below_zero(offset, cancelled):
+    hand = tuple(NUM_STRENGTHS * s + f for s, n in enumerate((4, 2, 2, 2)) for f in range(n))
+    assert model_cancel(trump_count_model(0.0, offset), hand) is cancelled
+
+
+def test_model_cancel_uses_the_fixed_rule_trump_not_the_best_estimate():
+    # Rule's trump has 3 cards: estimate -0.5; a 2-card suit would get +0.5.
+    hand = tuple(NUM_STRENGTHS * s + f for s, n in enumerate((3, 3, 2, 2)) for f in range(n))
+    assert model_cancel(trump_count_model(-1.0, 2.5), hand) is True
+
+
+@pytest.mark.parametrize("seed", range(200))
+def test_model_cancel_with_trump_count_minus_three_and_a_half_matches_the_rule(seed):
+    model = trump_count_model(1.0, -(CANCEL_MAX_TRUMPS + 0.5))
+    hands = deal(np.random.default_rng(seed))
+    for seat, hand in enumerate(hands):
+        if can_cancel(new_hand(hands, seat)):
+            assert model_cancel(model, tuple(hand)) is fixed_cancel(tuple(hand))
 
 
 @pytest.mark.parametrize(

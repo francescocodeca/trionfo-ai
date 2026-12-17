@@ -322,6 +322,25 @@ def fixed_cancel(hand: tuple[int, ...]) -> bool:
     return sum(suit(c) == trump for c in hand) <= CANCEL_MAX_TRUMPS
 
 
+def model_cancel(model: ValueModel, hand: tuple[int, ...]) -> bool:
+    """Return whether a trump head cancels a hand that may be cancelled.
+
+    The value of playing is the head's estimate for the fixed rule's trump choice, the one the
+    chooser plays; cancelling is worth 0. The highest estimate over all choices is not used: the
+    maximum of noisy estimates is biased upward and would cancel too rarely. It sees only the
+    chooser's own cards and is meant to be asked only when can_cancel allows it.
+
+    Args:
+        model: Value model giving the estimated margin of each encode_trump_choice row.
+        hand: Cards held by the chooser.
+
+    Returns:
+        True to cancel the hand, False to play it.
+    """
+    row = encode_trump_choice(hand, *fixed_trump_choice(hand))
+    return bool(model.predict(row[np.newaxis])[0] < 0)
+
+
 def heuristic_lead(obs: Observation, legal: list[int]) -> int:
     """Return the card the heuristic agent leads when it opens a trick.
 
