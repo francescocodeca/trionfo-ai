@@ -3,14 +3,13 @@
 A reinforcement learning agent that learns to play **Trionfo**, a four-player trick-taking card
 game from Ferrara (Italy), through self-play, without any human game data.
 
-The agent learns a value function $Q(s, a)$ with Deep Monte Carlo, the method of DouZero, on top of
-a game engine written and tested from scratch. After 200,000 hands of self-play, the agent
-chooses trump, decides whether to cancel a hand and plays its cards with what it has learned. A
-team of two agents beats a team of two hand-written heuristic players by **+0.68 ± 0.03 points
-per hand** (95% confidence interval over 10,000 deals in duplicate format; 11 points are at stake
-in each hand). The repository also provides the game as a PettingZoo environment.
-
-Work in progress.
+The agent learns a value function $Q(s, a)$ with Deep Monte Carlo, the method of
+[DouZero](#references), on top of a game engine written and tested from scratch. After 200,000
+hands of self-play, the agent chooses trump, decides whether to cancel a hand and plays its cards
+with what it has learned. A team of two agents beats a team of two hand-written heuristic
+players by **+0.68 ± 0.03 points per hand** (95% confidence interval over 10,000 deals in
+duplicate format; 11 points are at stake in each hand). The repository also provides the game
+as a PettingZoo environment.
 
 ## The game in brief
 
@@ -379,3 +378,71 @@ environment.yml      conda environment (Python 3.12)
 
 Trained models (`checkpoints/`) and generated data (`runs/`) are not in the repository; the
 notebooks recreate them.
+
+## Installation and reproduction
+
+With [conda](https://docs.conda.io/):
+
+```bash
+conda env create -f environment.yml
+conda activate trionfo
+pip install -e ".[dev,env]"
+pytest
+```
+
+`dev` adds pytest, ruff, matplotlib and the notebook kernel; `env` adds PettingZoo. PyTorch runs
+on the CPU, which for networks this small was faster than the Apple GPU.
+
+Every random choice comes from a seeded numpy generator, passed explicitly to the functions,
+and network weights are initialised after `torch.manual_seed`, so rerunning a notebook gives
+the same numbers. The notebooks run from the `notebooks/` folder and save models to
+`checkpoints/` and data to `runs/`. The models used by the complete agent come from this chain:
+
+1. `04_long_training` trains the card network (`long_with_chi_200000.pt`).
+2. `07_trump_shift` trains the second card network, with the second-choice trump forced
+   (`second_share_200000.pt`).
+3. `08_trump_head_fresh` plays its dataset of deals with every trump.
+4. `13_cancel_head` adds the cancellable hands and trains the trump head (`cancel_head.pt`).
+5. `14_complete_agent` evaluates the complete agent against the heuristic.
+
+On a laptop CPU, 100,000 hands of self-play take about 16 minutes, and an evaluation over 10,000
+deals about 3 minutes.
+
+### Pretrained models
+
+To skip the training, download the three models of the complete agent from the
+[v0.1.0 release](https://github.com/francescocodeca/trionfo-ai/releases/tag/v0.1.0) and put them
+in `checkpoints/`:
+
+| File | Size | Content |
+|---|---:|---|
+| `long_with_chi_200000.pt` | 3.5 MB | card network, 200,000 hands of self-play |
+| `second_share_200000.pt` | 3.5 MB | card network trained with the second-choice trump forced |
+| `cancel_head.pt` | 5 KB | trump head: chooses trump and decides whether to cancel |
+
+With them, `14_complete_agent` reproduces the results of the complete agent in about 6 minutes.
+
+## References
+
+- **Method.** D. Zha, J. Xie, W. Ma, S. Zhang, X. Lian, X. Hu, J. Liu. *DouZero: Mastering
+  DouDizhu with Self-Play Deep Reinforcement Learning.* ICML 2021.
+  [arXiv:2106.06135](https://arxiv.org/abs/2106.06135), code at
+  [kwai/DouZero](https://github.com/kwai/DouZero). The Deep Monte Carlo training, the card as an
+  input of the value network and the self-play setup follow this work; the encoding, the engine
+  and the evaluation are written for Trionfo.
+- **Environment API.** J. K. Terry et al. *PettingZoo: Gym for Multi-Agent Reinforcement
+  Learning.* NeurIPS 2021. [arXiv:2009.14471](https://arxiv.org/abs/2009.14471).
+- **Partners from different runs.** H. Hu, A. Lerer, A. Peysakhovich, J. Foerster. *"Other-Play"
+  for Zero-Shot Coordination.* ICML 2020. [arXiv:2003.02979](https://arxiv.org/abs/2003.02979).
+  The cross-play check in the results comes from the question this paper raises: whether agents
+  trained together rely on conventions that other partners do not share.
+- **Related work on Italian card games.** Two master's theses at the University of Padova apply
+  deep reinforcement learning to Briscola, a two-player Italian trick-taking game:
+  A. Singh, *Deep Reinforcement Learning Approaches for the Game of Briscola*
+  ([record](https://thesis.unipd.it/handle/20.500.12608/45650)), and A. Sinigaglia, *You might
+  have a chance to beat your grandparents at Briscola thanks to Deep Reinforcement Learning*
+  ([record](https://thesis.unipd.it/handle/20.500.12608/52278)), both 2022/23.
+
+## License
+
+[MIT](LICENSE).
