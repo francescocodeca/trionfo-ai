@@ -25,6 +25,8 @@ LAST_TRICK_THIRDS = 3
 THIRDS_PER_POINT = 3
 # Bonus for a declared cricca, in whole points, to the chooser's team.
 CRICCA_POINTS = 3
+# Most thirds of card points a chooser's ten cards may be worth for the hand to be cancellable.
+CANCEL_MAX_THIRDS = 4
 
 
 @dataclass(frozen=True)
@@ -131,7 +133,8 @@ def legal_trump_choices(state: HandState) -> list[tuple[int, bool]]:
     """Return the trump choices available to the chooser at the start of a hand.
 
     Any suit may be named without declaring; a cricca may be declared only in a suit where the
-    chooser holds one, and that suit becomes trump. Cancelling the hand is not included.
+    chooser holds one, and that suit becomes trump. Cancelling the hand is a separate decision,
+    taken before this one (see can_cancel).
 
     Args:
         state: State at the start of the hand, before trump is chosen.
@@ -142,6 +145,22 @@ def legal_trump_choices(state: HandState) -> list[tuple[int, bool]]:
     choices = [(s, False) for s in range(NUM_SUITS)]
     choices += [(s, True) for s in cricca_suits(state.hands[state.chooser])]
     return sorted(choices)
+
+
+def can_cancel(state: HandState) -> bool:
+    """Return whether the chooser may cancel the hand instead of choosing trump.
+
+    Only the card points of the chooser's ten cards count: at most CANCEL_MAX_THIRDS thirds.
+    Cancelling is optional and is decided before trump is chosen.
+
+    Args:
+        state: State at the start of the hand, before trump is chosen.
+
+    Returns:
+        True if the chooser's cards are worth at most CANCEL_MAX_THIRDS thirds of a point.
+    """
+    hand = state.hands[state.chooser]
+    return sum(CARD_POINTS[strength(c)] for c in hand) <= CANCEL_MAX_THIRDS
 
 
 def choose_trump(state: HandState, trump: int, cricca: bool) -> HandState:

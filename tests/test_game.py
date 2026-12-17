@@ -8,6 +8,7 @@ import pytest
 from trionfo.cards import NUM_CARDS, NUM_SUITS, SUIT_NAMES, deal
 from trionfo.cards import card_from_names as card
 from trionfo.game import (
+    can_cancel,
     choose_trump,
     chooser_margin,
     cricca_suits,
@@ -119,6 +120,23 @@ def test_legal_trump_choices_on_dealt_hands(seed):
     assert [s for s, declared in choices if not declared] == list(range(NUM_SUITS))
     declared_suits = [s for s, declared in choices if declared]
     assert declared_suits == cricca_suits(state.hands[state.chooser])
+
+
+@pytest.mark.parametrize(
+    ("chooser_cards", "expected"),
+    [
+        ([], True),
+        ([card("Asso", "denari"), card("Fante", "coppe")], True),
+        ([card("Asso", "denari"), card("Fante", "coppe"), card("3", "spade")], False),
+        ([card(r, "bastoni") for r in ("3", "2", "Re", "Cavallo")], True),
+        ([card(r, "bastoni") for r in ("3", "2", "Re", "Cavallo", "Fante")], False),
+    ],
+)
+def test_can_cancel_counts_only_card_points_of_the_chooser(chooser_cards, expected):
+    others = [card("Asso", s) for s in ("coppe", "spade", "bastoni")]
+    hands = [chooser_cards, others, [], []]
+    assert can_cancel(new_hand(hands, 0)) is expected
+    assert can_cancel(new_hand(hands, 1)) is False
 
 
 @pytest.mark.parametrize("trump", range(NUM_SUITS))
