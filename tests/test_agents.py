@@ -6,10 +6,13 @@ import numpy as np
 import pytest
 
 from trionfo.agents import (
+    CANCEL_MAX_TRUMPS,
+    CancelRuleAgent,
     FixedTrumpAgent,
     HeuristicAgent,
     QAgent,
     RandomAgent,
+    fixed_cancel,
     fixed_trump_choice,
     heuristic_follow,
     heuristic_lead,
@@ -27,6 +30,7 @@ from trionfo.encoding import (
 )
 from trionfo.game import (
     Observation,
+    can_cancel,
     choose_trump,
     cricca_suits,
     hand_points,
@@ -113,6 +117,32 @@ def test_ranked_trump_suits_orders_by_length_and_starts_with_the_fixed_rule(seed
         assert lengths == sorted(lengths, reverse=True)
         if not cricca_suits(tuple(hand)):
             assert ranked[0] == fixed_trump_choice(tuple(hand))[0]
+
+
+@pytest.mark.parametrize(
+    ("lengths", "expected"),
+    [
+        ((3, 3, 2, 2), True),
+        ((2, 3, 3, 2), True),
+        ((3, 3, 3, 1), True),
+        ((4, 2, 2, 2), False),
+        ((2, 2, 2, 4), False),
+        ((4, 4, 1, 1), False),
+    ],
+)
+def test_fixed_cancel_cancels_only_with_three_trumps(lengths, expected):
+    hand = tuple(NUM_STRENGTHS * s + f for s, n in enumerate(lengths) for f in range(n))
+    assert fixed_cancel(hand) is expected
+
+
+@pytest.mark.parametrize("seed", range(200))
+def test_fixed_cancel_on_cancellable_hands_depends_on_the_longest_suit(seed):
+    hands = deal(np.random.default_rng(seed))
+    for seat, hand in enumerate(hands):
+        if not can_cancel(new_hand(hands, seat)):
+            continue
+        longest = max(sum(suit(c) == s for c in hand) for s in range(4))
+        assert fixed_cancel(tuple(hand)) is (longest <= CANCEL_MAX_TRUMPS)
 
 
 @pytest.mark.parametrize(
@@ -385,6 +415,27 @@ def test_fixed_trump_agent_uses_the_fixed_rule_and_delegates_every_card(seed):
     legal = legal_plays(state)
     assert agent.play_card(obs, legal) == legal[-1]
     assert spy.calls == [(obs, legal)]
+
+
+@pytest.mark.parametrize(("lengths", "cancelled"), [((3, 3, 2, 2), True), ((4, 2, 2, 2), False)])
+def test_cancel_rule_agent_cancels_a_worthless_hand_only_with_three_trumps(lengths, cancelled):
+    chooser_hand = [NUM_STRENGTHS * s + f for s, n in enumerate(lengths) for f in range(n)]
+    rest = [c for c in range(NUM_CARDS) if c not in chooser_hand]
+    hands = [chooser_hand, rest[:10], rest[10:20], rest[20:]]
+    state = play_hand(hands, 0, [CancelRuleAgent(HeuristicAgent())] * 4)
+    assert state.cancelled is cancelled
+
+
+@pytest.mark.parametrize("seed", range(200))
+def test_cancel_rule_agent_plays_like_the_wrapped_agent_when_it_does_not_cancel(seed):
+    hands, chooser = deal(np.random.default_rng(seed)), seed % 4
+    wrapped = play_hand(hands, chooser, [CancelRuleAgent(HeuristicAgent())] * 4)
+    plain = play_hand(hands, chooser, [HeuristicAgent()] * 4)
+    hand = tuple(sorted(hands[chooser]))
+    should_cancel = can_cancel(new_hand(hands, chooser)) and fixed_cancel(hand)
+    assert wrapped.cancelled is should_cancel
+    if not should_cancel:
+        assert wrapped == plain
 
 
 def opening_obs(seed):

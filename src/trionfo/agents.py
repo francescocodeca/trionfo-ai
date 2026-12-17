@@ -18,6 +18,9 @@ NEXT = 1
 # Unseen cards of the lead suit from which the next player is assumed to hold one, so that a
 # master card of the partner is safe from a cut; the risk is roughly (2/3)^k.
 MIN_UNSEEN_TO_LOAD = 4
+# Most cards of the fixed rule's trump suit with which the cancel rule cancels a cancellable hand:
+# with 3 the chooser's mean margin was -0.53 points, with 4 it was +1.01 (notebook 12).
+CANCEL_MAX_TRUMPS = 3
 
 
 class Agent(Protocol):
@@ -206,6 +209,62 @@ class FixedTrumpAgent:
         return self.agent.play_card(obs, legal)
 
 
+class CancelRuleAgent:
+    """Agent that cancels with the cancel rule and leaves trump and cards to another agent.
+
+    Wrapping an agent adds cancelling to it without changing any of its other decisions, so the
+    same agent can be compared with and without the cancel rule.
+
+    Attributes:
+        agent: Agent that chooses trump and plays the cards; its own cancel decision is never used.
+    """
+
+    def __init__(self, agent: Agent) -> None:
+        """Initialize the wrapper.
+
+        Args:
+            agent: Agent that chooses trump and plays the cards.
+        """
+        self.agent = agent
+
+    def cancel_hand(self, hand: tuple[int, ...]) -> bool:
+        """Return the decision of the cancel rule.
+
+        Args:
+            hand: Cards held by the chooser.
+
+        Returns:
+            True to cancel the hand, False to play it.
+        """
+        return fixed_cancel(hand)
+
+    def choose_trump(
+        self, hand: tuple[int, ...], legal: list[tuple[int, bool]]
+    ) -> tuple[int, bool]:
+        """Return the trump choice of the wrapped agent.
+
+        Args:
+            hand: Cards held by the chooser.
+            legal: The legal (trump, cricca) pairs, as returned by ``legal_trump_choices``.
+
+        Returns:
+            One of the pairs in ``legal``.
+        """
+        return self.agent.choose_trump(hand, legal)
+
+    def play_card(self, obs: Observation, legal: list[int]) -> int:
+        """Return the card chosen by the wrapped agent.
+
+        Args:
+            obs: What the agent can see of the hand.
+            legal: The playable cards, as returned by ``legal_plays``.
+
+        Returns:
+            One of the cards in ``legal``.
+        """
+        return self.agent.play_card(obs, legal)
+
+
 def ranked_trump_suits(hand: tuple[int, ...]) -> list[int]:
     """Return the four suits in the fixed rule's order of preference as trump, best first.
 
@@ -244,6 +303,23 @@ def fixed_trump_choice(hand: tuple[int, ...]) -> tuple[int, bool]:
     if cricche:
         return next(s for s in ranked if s in cricche), True
     return ranked[0], False
+
+
+def fixed_cancel(hand: tuple[int, ...]) -> bool:
+    """Return whether the cancel rule cancels a hand that may be cancelled.
+
+    The rule cancels when the fixed rule's trump suit has at most CANCEL_MAX_TRUMPS cards: with
+    so few trumps the chooser cannot control the tricks, and its mean margin is below 0. It sees
+    only the chooser's own cards and is meant to be asked only when can_cancel allows it.
+
+    Args:
+        hand: Cards held by the chooser.
+
+    Returns:
+        True to cancel the hand, False to play it.
+    """
+    trump, _ = fixed_trump_choice(hand)
+    return sum(suit(c) == trump for c in hand) <= CANCEL_MAX_TRUMPS
 
 
 def heuristic_lead(obs: Observation, legal: list[int]) -> int:
