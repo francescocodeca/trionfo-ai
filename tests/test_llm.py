@@ -5,7 +5,7 @@ import re
 import numpy as np
 import pytest
 
-from trionfo.cards import NUM_PLAYERS, RANK_NAMES, SUIT_NAMES, deal
+from trionfo.cards import NUM_PLAYERS, RANK_NAMES, SUIT_NAMES, card_name, deal, strength, suit
 from trionfo.cards import card_from_names as card
 from trionfo.game import (
     choose_trump,
@@ -14,9 +14,11 @@ from trionfo.game import (
     new_hand,
     observation,
     play,
+    team_thirds,
     to_move,
 )
-from trionfo.llm import SEAT_NAMES, observation_text
+from trionfo.llm import SEAT_NAMES, facts_text, observation_text, points_text
+from trionfo.rules import trick_winner
 
 CARD_PATTERN = rf"({'|'.join(RANK_NAMES)}) di ({'|'.join(SUIT_NAMES)})"
 PLAY_PATTERN = rf"({'|'.join(SEAT_NAMES)}): {CARD_PATTERN}(\*?)"
@@ -132,3 +134,133 @@ def test_observation_text_needs_trump():
     state = new_hand(deal(np.random.default_rng(0)), 0)
     with pytest.raises(ValueError):
         observation_text(observation(state, 0), [])
+
+
+@pytest.mark.parametrize(
+    ("thirds", "text"),
+    [(0, "0"), (1, "1/3"), (2, "2/3"), (3, "1"), (10, "3 1/3"), (35, "11 2/3")],
+)
+def test_points_text(thirds, text):
+    assert points_text(thirds) == text
+
+
+def fact_line(text, start):
+    lines = [line for line in text.splitlines() if line.startswith(start)]
+    assert len(lines) <= 1
+    return lines[0] if lines else None
+
+
+@pytest.mark.parametrize("seed", range(30))
+def test_facts_mention_only_cards_the_player_may_know(seed):
+    for state in play_states(seed):
+        for seat in range(NUM_PLAYERS):
+            text = facts_text(observation(state, seat))
+            allowed = set(state.hands[seat]) | set(played_cards(state))
+            if state.cricca:
+                allowed |= {card(r, SUIT_NAMES[state.trump]) for r in ("Asso", "2", "3")}
+            assert set(mentioned_cards(text)) <= allowed
+
+
+@pytest.mark.parametrize("seed", range(30))
+def test_final_points_match_the_engine(seed):
+    last = play_states(seed)[-1]
+    state = play(last, legal_plays(last)[0])
+    for seat in range(NUM_PLAYERS):
+        ours, theirs = team_thirds(state)[seat % 2], team_thirds(state)[1 - seat % 2]
+        line = fact_line(facts_text(observation(state, seat)), "- Points taken so far:")
+        assert line == (
+            f"- Points taken so far: your team {points_text(ours)}, "
+            f"opponents {points_text(theirs)}."
+        )
+
+
+@pytest.mark.parametrize("seed", range(30))
+def test_current_winner_is_shown_only_during_a_trick(seed):
+    for state in play_states(seed):
+        seat = to_move(state)
+        line = fact_line(facts_text(observation(state, seat)), "- Winning the current trick:")
+        if not state.trick:
+            assert line is None
+            continue
+        k = trick_winner(list(state.trick), state.trump)
+        who = SEAT_NAMES[(state.leader + k - seat) % NUM_PLAYERS]
+        c = state.trick[k]
+        assert line == f"- Winning the current trick: {who}, with {card_name(c)}."
+
+
+@pytest.mark.parametrize("seed", range(30))
+def test_every_stated_missing_suit_is_true(seed):
+    for state in play_states(seed):
+        for seat in range(NUM_PLAYERS):
+            line = fact_line(facts_text(observation(state, seat)), "- Known missing suits:")
+            pattern = rf"({'|'.join(SEAT_NAMES)}) has no ({'|'.join(SUIT_NAMES)})"
+            for label, suit_name in re.findall(pattern, line):
+                assert label != "You"
+                holder = (seat + SEAT_NAMES.index(label)) % NUM_PLAYERS
+                assert all(SUIT_NAMES[suit(c)] != suit_name for c in state.hands[holder])
+
+
+def test_a_seat_that_does_not_follow_is_shown_as_missing_the_suit():
+    hands = [
+        [card(r, "denari") for r in RANK_NAMES[:5]] + [card(r, "coppe") for r in RANK_NAMES[:5]],
+        [card(r, "denari") for r in RANK_NAMES[5:]] + [card(r, "coppe") for r in RANK_NAMES[5:]],
+        [card(r, "spade") for r in RANK_NAMES[:5]] + [card(r, "bastoni") for r in RANK_NAMES[:5]],
+        [card(r, "spade") for r in RANK_NAMES[5:]] + [card(r, "bastoni") for r in RANK_NAMES[5:]],
+    ]
+    state = choose_trump(new_hand(hands, 0), 0, False)
+    state = play(play(state, card("4", "denari")), card("Cavallo", "denari"))
+    state = play(state, card("4", "spade"))  # seat 2 has no denari
+    expected = {0: "Partner", 1: "Next opponent", 3: "Previous opponent"}
+    for seat, label in expected.items():
+        line = fact_line(facts_text(observation(state, seat)), "- Known missing suits:")
+        assert line == f"- Known missing suits: {label} has no denari."
+    line = fact_line(facts_text(observation(state, 2)), "- Known missing suits:")
+    assert line == "- Known missing suits: none."
+
+
+@pytest.mark.parametrize("seed", range(30))
+def test_master_cards_are_exactly_those_no_other_hand_can_beat(seed):
+    for state in play_states(seed):
+        for seat in range(NUM_PLAYERS):
+            line = fact_line(facts_text(observation(state, seat)), "- Your cards that no other")
+            others = [c for s in range(NUM_PLAYERS) if s != seat for c in state.hands[s]]
+            expected = [
+                c
+                for c in state.hands[seat]
+                if not any(suit(o) == suit(c) and strength(o) > strength(c) for o in others)
+            ]
+            assert mentioned_cards(line) == expected
+
+
+@pytest.mark.parametrize("seed", range(30))
+def test_unseen_counts_match_the_other_hands(seed):
+    for state in play_states(seed):
+        for seat in range(NUM_PLAYERS):
+            line = fact_line(facts_text(observation(state, seat)), "- Cards not yet seen")
+            others = [c for s in range(NUM_PLAYERS) if s != seat for c in state.hands[s]]
+            counts = ", ".join(
+                f"{name} {sum(suit(c) == s for c in others)}" for s, name in enumerate(SUIT_NAMES)
+            )
+            assert line == f"- Cards not yet seen, held by the other three players: {counts}."
+
+
+def test_cricca_cards_still_held_are_shown():
+    hands = [
+        [card(r, "denari") for r in ("Asso", "2", "3")]
+        + [card(r, "coppe") for r in RANK_NAMES[:7]],
+        [card(r, "coppe") for r in RANK_NAMES[7:]] + [card(r, "spade") for r in RANK_NAMES[:7]],
+        [card(r, "spade") for r in RANK_NAMES[7:]] + [card(r, "bastoni") for r in RANK_NAMES[:7]],
+        [card(r, "bastoni") for r in RANK_NAMES[7:]] + [card(r, "denari") for r in RANK_NAMES[:7]],
+    ]
+    state = play(choose_trump(new_hand(hands, 0), 0, True), card("Asso", "denari"))
+    text = facts_text(observation(state, 1))
+    assert (
+        fact_line(text, "- Previous opponent still holds")
+        == "- Previous opponent still holds (shown by the cricca): 2 di denari, 3 di denari."
+    )
+
+
+def test_facts_text_needs_trump():
+    state = new_hand(deal(np.random.default_rng(0)), 0)
+    with pytest.raises(ValueError):
+        facts_text(observation(state, 0))
