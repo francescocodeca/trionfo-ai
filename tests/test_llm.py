@@ -314,10 +314,13 @@ def test_parse_card(reply, expected):
 class FakeClient:
     """Stands in for openai.OpenAI: replies from a list, or the first legal card if None."""
 
+    HEADERS = {"x-ratelimit-remaining-requests": "9", "content-type": "application/json"}
+
     def __init__(self, replies=None):
         self.replies = list(replies) if replies is not None else None
         self.requests = []
         self.responses = self
+        self.with_raw_response = self
 
     def create(self, **request):
         self.requests.append(request)
@@ -333,7 +336,8 @@ class FakeClient:
             output_tokens=5,
             output_tokens_details=SimpleNamespace(reasoning_tokens=0),
         )
-        return SimpleNamespace(output_text=reply, usage=usage)
+        response = SimpleNamespace(output_text=reply, usage=usage)
+        return SimpleNamespace(headers=self.HEADERS, parse=lambda: response)
 
 
 def llm_agent(client, facts=True):
@@ -366,6 +370,7 @@ def test_a_legal_reply_is_played_and_logged(facts):
     [call] = agent.calls
     assert (call["move"], call["attempt"], call["card"], agent.fallbacks) == (1, 1, legal[1], 0)
     assert call["input_tokens"] == 100 and call["reasoning_tokens"] == 0
+    assert call["rate_limits"] == {"x-ratelimit-remaining-requests": "9"}
 
 
 def test_an_illegal_reply_is_followed_by_one_retry():

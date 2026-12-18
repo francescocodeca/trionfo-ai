@@ -217,7 +217,8 @@ class LLMAgent:
 
     Attributes:
         agent: Agent that decides whether to cancel and chooses trump.
-        client: An ``openai.OpenAI`` client, or any object with the same ``responses.create``.
+        client: An ``openai.OpenAI`` client, or any object with the same
+            ``responses.with_raw_response.create``.
         model: Model name, such as "gpt-6-luna".
         effort: Reasoning effort passed to the model, such as "none" or "low".
         facts: Whether the prompt includes the certain facts of ``facts_text``.
@@ -225,7 +226,8 @@ class LLMAgent:
         min_interval: Least number of seconds between the starts of two calls, to stay within
             the provider's limit of requests per minute.
         calls: One record per model call: move number, attempt, messages, reply, card read (or
-            None), tokens and seconds.
+            None), tokens, seconds and the provider's x-ratelimit headers (requests and tokens
+            left in the current window).
         fallbacks: Number of moves played at random after two failed replies.
     """
 
@@ -243,7 +245,8 @@ class LLMAgent:
 
         Args:
             agent: Agent that decides whether to cancel and chooses trump.
-            client: An ``openai.OpenAI`` client, or any object with the same ``responses.create``.
+            client: An ``openai.OpenAI`` client, or any object with the same
+            ``responses.with_raw_response.create``.
             model: Model name, such as "gpt-6-luna".
             effort: Reasoning effort passed to the model, such as "none" or "low".
             rng: Generator for the random legal card after two failed replies.
@@ -330,13 +333,14 @@ class LLMAgent:
             time.sleep(wait)
         self._last_start = time.monotonic()
         start = time.perf_counter()
-        response = self.client.responses.create(
+        raw = self.client.responses.with_raw_response.create(
             model=self.model,
             instructions=RULES,
             input=messages,
             reasoning={"effort": self.effort},
         )
         seconds = time.perf_counter() - start
+        response = raw.parse()
         usage = response.usage
         reply = response.output_text
         self.calls.append(
@@ -351,6 +355,11 @@ class LLMAgent:
                 "output_tokens": usage.output_tokens,
                 "reasoning_tokens": usage.output_tokens_details.reasoning_tokens,
                 "seconds": seconds,
+                "rate_limits": {
+                    name: value
+                    for name, value in raw.headers.items()
+                    if name.lower().startswith("x-ratelimit")
+                },
             }
         )
         return reply
