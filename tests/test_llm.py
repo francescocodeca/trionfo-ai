@@ -1,10 +1,12 @@
-"""Tests for the text rendering of an observation for a language-model agent."""
+"""Tests for the language-model agent: text of an observation, prompt and model calls."""
 
 import re
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
+from trionfo.agents import HeuristicAgent
 from trionfo.cards import NUM_PLAYERS, RANK_NAMES, SUIT_NAMES, card_name, deal, strength, suit
 from trionfo.cards import card_from_names as card
 from trionfo.game import (
@@ -20,11 +22,14 @@ from trionfo.game import (
 from trionfo.llm import (
     RULES,
     SEAT_NAMES,
+    LLMAgent,
     facts_text,
     move_prompt,
     observation_text,
+    parse_card,
     points_text,
 )
+from trionfo.play import play_hand
 from trionfo.rules import trick_winner
 
 CARD_PATTERN = rf"({'|'.join(RANK_NAMES)}) di ({'|'.join(SUIT_NAMES)})"
@@ -286,3 +291,121 @@ def test_move_prompt_adds_the_facts_only_when_asked(seed):
         assert move_prompt(obs, legal, facts=False) == observation_text(obs, legal)
         expected = observation_text(obs, legal) + "\n\nCertain facts:\n" + facts_text(obs)
         assert move_prompt(obs, legal) == expected
+
+
+@pytest.mark.parametrize(
+    ("reply", "expected"),
+    [
+        ("Asso di denari", "Asso di denari"),
+        ("  asso di DENARI.\n", "Asso di denari"),
+        ("I play Re di coppe because it is safe.", "Re di coppe"),
+        ("Re di spade", None),  # not legal
+        ("Asso di denari or Re di coppe", None),  # two cards
+        ("Asso", None),
+        ("", None),
+    ],
+)
+def test_parse_card(reply, expected):
+    legal = [card("Asso", "denari"), card("Re", "coppe"), card("4", "bastoni")]
+    assert parse_card(reply, legal) == (None if expected is None else card(*expected.split(" di ")))
+
+
+class FakeClient:
+    """Stands in for openai.OpenAI: replies from a list, or the first legal card if None."""
+
+    def __init__(self, replies=None):
+        self.replies = list(replies) if replies is not None else None
+        self.requests = []
+        self.responses = self
+
+    def create(self, **request):
+        self.requests.append(request)
+        if self.replies is not None:
+            reply = self.replies.pop(0)
+        else:
+            prompt = request["input"][0]["content"]
+            line = next(x for x in prompt.splitlines() if x.startswith("Legal cards: "))
+            reply = line.removeprefix("Legal cards: ").split(", ")[0]
+        usage = SimpleNamespace(
+            input_tokens=100,
+            input_tokens_details=SimpleNamespace(cached_tokens=0),
+            output_tokens=5,
+            output_tokens_details=SimpleNamespace(reasoning_tokens=0),
+        )
+        return SimpleNamespace(output_text=reply, usage=usage)
+
+
+def llm_agent(client, facts=True):
+    return LLMAgent(HeuristicAgent(), client, "test-model", "none", np.random.default_rng(0), facts)
+
+
+def first_move(seed=0):
+    state = play_states(seed)[0]
+    return observation(state, to_move(state)), legal_plays(state)
+
+
+def test_a_single_legal_card_is_played_without_calling_the_model():
+    client = FakeClient([])
+    obs, legal = first_move()
+    assert llm_agent(client).play_card(obs, legal[:1]) == legal[0]
+    assert client.requests == []
+
+
+@pytest.mark.parametrize("facts", [True, False])
+def test_a_legal_reply_is_played_and_logged(facts):
+    obs, legal = first_move()
+    client = FakeClient([card_name(legal[1])])
+    agent = llm_agent(client, facts)
+    assert agent.play_card(obs, legal) == legal[1]
+    [request] = client.requests
+    assert request["model"] == "test-model"
+    assert request["instructions"] == RULES
+    assert request["reasoning"] == {"effort": "none"}
+    assert request["input"] == [{"role": "user", "content": move_prompt(obs, legal, facts)}]
+    [call] = agent.calls
+    assert (call["move"], call["attempt"], call["card"], agent.fallbacks) == (1, 1, legal[1], 0)
+    assert call["input_tokens"] == 100 and call["reasoning_tokens"] == 0
+
+
+def test_an_illegal_reply_is_followed_by_one_retry():
+    obs, legal = first_move()
+    illegal = next(c for c in range(40) if c not in legal)
+    client = FakeClient([card_name(illegal), card_name(legal[2])])
+    agent = llm_agent(client)
+    assert agent.play_card(obs, legal) == legal[2]
+    first, second = client.requests
+    assert second["input"][:2] == [
+        first["input"][0],
+        {"role": "assistant", "content": card_name(illegal)},
+    ]
+    assert second["input"][2]["role"] == "user"
+    assert set(mentioned_cards(second["input"][2]["content"])) == set(legal)
+    assert [c["attempt"] for c in agent.calls] == [1, 2]
+    assert agent.calls[0]["card"] == illegal and agent.fallbacks == 0
+
+
+def test_two_failed_replies_give_a_random_legal_card():
+    obs, legal = first_move()
+    client = FakeClient(["I am not sure.", "Re di nothing"])
+    agent = llm_agent(client)
+    assert agent.play_card(obs, legal) in legal
+    assert len(client.requests) == 2 and agent.fallbacks == 1
+
+
+def test_trump_and_cancel_come_from_the_wrapped_agent():
+    hand = tuple(deal(np.random.default_rng(0))[0])
+    agent, fixed = llm_agent(FakeClient([])), HeuristicAgent()
+    legal = legal_trump_choices(new_hand([list(hand)] * 4, 0))
+    assert agent.choose_trump(hand, legal) == fixed.choose_trump(hand, legal)
+    assert agent.cancel_hand(hand) == fixed.cancel_hand(hand)
+
+
+@pytest.mark.parametrize("seed", range(5))
+def test_a_whole_hand_can_be_played_by_llm_agents(seed):
+    client = FakeClient()
+    agent = llm_agent(client)
+    hands = deal(np.random.default_rng(seed))
+    state = play_hand(hands, seed % NUM_PLAYERS, [agent] * NUM_PLAYERS)
+    assert len(state.past_tricks) == 10
+    assert agent.fallbacks == 0
+    assert [c["move"] for c in agent.calls] == list(range(1, len(agent.calls) + 1))

@@ -1,8 +1,14 @@
-"""Text rendering of a player's observation, for a language-model agent."""
+"""A language-model agent: text rendering of a player's observation and the calls to the model."""
 
+import re
+import time
 from collections.abc import Sequence
+from typing import Any
 
-from trionfo.cards import NUM_PLAYERS, SUIT_NAMES, card_name
+import numpy as np
+
+from trionfo.agents import Agent
+from trionfo.cards import NUM_CARDS, NUM_PLAYERS, RANK_NAMES, SUIT_NAMES, card_name
 from trionfo.game import THIRDS_PER_POINT, Observation
 from trionfo.knowledge import (
     current_winner,
@@ -174,3 +180,167 @@ def move_prompt(obs: Observation, legal: Sequence[int], facts: bool = True) -> s
     if facts:
         text += "\n\nCertain facts:\n" + facts_text(obs)
     return text
+
+
+CARD_PATTERN = re.compile(
+    rf"\b({'|'.join(RANK_NAMES)}) di ({'|'.join(SUIT_NAMES)})\b", re.IGNORECASE
+)
+CARD_BY_NAME = {card_name(card).lower(): card for card in range(NUM_CARDS)}
+
+
+def parse_card(reply: str, legal: Sequence[int]) -> int | None:
+    """Read the card named in a model's reply, if it is a single legal card.
+
+    Case and surrounding words are ignored, so "I play asso di denari." is read as Asso di denari.
+
+    Args:
+        reply: Text returned by the model.
+        legal: Cards the player may play now.
+
+    Returns:
+        The card, if the reply names exactly one card and that card is legal; otherwise None.
+    """
+    named = {CARD_BY_NAME[match.group(0).lower()] for match in CARD_PATTERN.finditer(reply)}
+    if len(named) != 1:
+        return None
+    card = named.pop()
+    return card if card in legal else None
+
+
+class LLMAgent:
+    """Agent that plays the cards with a language model and leaves the rest to another agent.
+
+    The model sees RULES and ``move_prompt`` of its own observation only. A move with a single
+    legal card is played without calling the model. If the reply is not a single legal card, the
+    model is asked once more; if it fails again, a random legal card is played. Every call is
+    logged in ``calls``.
+
+    Attributes:
+        agent: Agent that decides whether to cancel and chooses trump.
+        client: An ``openai.OpenAI`` client, or any object with the same ``responses.create``.
+        model: Model name, such as "gpt-6-luna".
+        effort: Reasoning effort passed to the model, such as "none" or "low".
+        facts: Whether the prompt includes the certain facts of ``facts_text``.
+        rng: Generator for the random legal card after two failed replies.
+        calls: One record per model call: move number, attempt, messages, reply, card read (or
+            None), tokens and seconds.
+        fallbacks: Number of moves played at random after two failed replies.
+    """
+
+    def __init__(
+        self,
+        agent: Agent,
+        client: Any,
+        model: str,
+        effort: str,
+        rng: np.random.Generator,
+        facts: bool = True,
+    ) -> None:
+        """Initialize the agent.
+
+        Args:
+            agent: Agent that decides whether to cancel and chooses trump.
+            client: An ``openai.OpenAI`` client, or any object with the same ``responses.create``.
+            model: Model name, such as "gpt-6-luna".
+            effort: Reasoning effort passed to the model, such as "none" or "low".
+            rng: Generator for the random legal card after two failed replies.
+            facts: Whether the prompt includes the certain facts of ``facts_text``.
+        """
+        self.agent = agent
+        self.client = client
+        self.model = model
+        self.effort = effort
+        self.rng = rng
+        self.facts = facts
+        self.calls: list[dict[str, Any]] = []
+        self.fallbacks = 0
+        self._moves = 0
+
+    def cancel_hand(self, hand: tuple[int, ...]) -> bool:
+        """Return the cancel decision of the wrapped agent.
+
+        Args:
+            hand: Cards held by the chooser.
+
+        Returns:
+            True to cancel the hand, False to play it.
+        """
+        return self.agent.cancel_hand(hand)
+
+    def choose_trump(
+        self, hand: tuple[int, ...], legal: list[tuple[int, bool]]
+    ) -> tuple[int, bool]:
+        """Return the trump choice of the wrapped agent.
+
+        Args:
+            hand: Cards held by the chooser.
+            legal: The legal (trump, cricca) pairs, as returned by ``legal_trump_choices``.
+
+        Returns:
+            One of the pairs in ``legal``.
+        """
+        return self.agent.choose_trump(hand, legal)
+
+    def play_card(self, obs: Observation, legal: list[int]) -> int:
+        """Return the card chosen by the model, asking twice at most.
+
+        Args:
+            obs: What the seat to move can see of the hand.
+            legal: The playable cards, as returned by ``legal_plays``.
+
+        Returns:
+            One of the cards in ``legal``.
+        """
+        if len(legal) == 1:
+            return legal[0]
+        self._moves += 1
+        messages = [{"role": "user", "content": move_prompt(obs, legal, self.facts)}]
+        for attempt in (1, 2):
+            reply = self._call(messages, attempt)
+            card = parse_card(reply, legal)
+            if card is not None:
+                return card
+            names = ", ".join(card_name(c) for c in legal)
+            retry = f"That is not one of your legal cards. Reply with exactly one of: {names}."
+            messages += [
+                {"role": "assistant", "content": reply},
+                {"role": "user", "content": retry},
+            ]
+        self.fallbacks += 1
+        return legal[int(self.rng.integers(len(legal)))]
+
+    def _call(self, messages: list[dict[str, str]], attempt: int) -> str:
+        """Send the messages to the model, log the call and return the reply text.
+
+        Args:
+            messages: The conversation of this move so far.
+            attempt: 1 for the first request of the move, 2 for the retry.
+
+        Returns:
+            The text of the reply.
+        """
+        start = time.perf_counter()
+        response = self.client.responses.create(
+            model=self.model,
+            instructions=RULES,
+            input=messages,
+            reasoning={"effort": self.effort},
+        )
+        seconds = time.perf_counter() - start
+        usage = response.usage
+        reply = response.output_text
+        self.calls.append(
+            {
+                "move": self._moves,
+                "attempt": attempt,
+                "messages": [dict(m) for m in messages],
+                "reply": reply,
+                "card": parse_card(reply, CARD_BY_NAME.values()),
+                "input_tokens": usage.input_tokens,
+                "cached_tokens": usage.input_tokens_details.cached_tokens,
+                "output_tokens": usage.output_tokens,
+                "reasoning_tokens": usage.output_tokens_details.reasoning_tokens,
+                "seconds": seconds,
+            }
+        )
+        return reply
