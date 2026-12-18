@@ -17,7 +17,14 @@ from trionfo.game import (
     team_thirds,
     to_move,
 )
-from trionfo.llm import SEAT_NAMES, facts_text, observation_text, points_text
+from trionfo.llm import (
+    RULES,
+    SEAT_NAMES,
+    facts_text,
+    move_prompt,
+    observation_text,
+    points_text,
+)
 from trionfo.rules import trick_winner
 
 CARD_PATTERN = rf"({'|'.join(RANK_NAMES)}) di ({'|'.join(SUIT_NAMES)})"
@@ -264,3 +271,18 @@ def test_facts_text_needs_trump():
     state = new_hand(deal(np.random.default_rng(0)), 0)
     with pytest.raises(ValueError):
         facts_text(observation(state, 0))
+
+
+def test_rules_give_the_engine_order_of_ranks_and_the_seat_names():
+    assert "highest first: " + ", ".join(reversed(RANK_NAMES)) + "." in RULES
+    assert "You, Next opponent, Partner, Previous opponent" in RULES
+    assert all(name in RULES for name in SUIT_NAMES)
+
+
+@pytest.mark.parametrize("seed", range(10))
+def test_move_prompt_adds_the_facts_only_when_asked(seed):
+    for state in play_states(seed):
+        obs, legal = observation(state, to_move(state)), legal_plays(state)
+        assert move_prompt(obs, legal, facts=False) == observation_text(obs, legal)
+        expected = observation_text(obs, legal) + "\n\nCertain facts:\n" + facts_text(obs)
+        assert move_prompt(obs, legal) == expected

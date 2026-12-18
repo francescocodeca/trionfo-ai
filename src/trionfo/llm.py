@@ -16,6 +16,37 @@ from trionfo.rules import trick_winner
 
 SEAT_NAMES = ("You", "Next opponent", "Partner", "Previous opponent")
 
+RULES = """\
+You are playing Trionfo, an Italian trick-taking card game, as one of four players.
+
+Players and cards
+- Two teams of two. Partners sit opposite each other and may not communicate.
+- 40 Italian cards in four suits: denari, coppe, spade, bastoni. Each player holds 10 cards.
+- Order within each suit, highest first: 3, 2, Asso, Re, Cavallo, Fante, 7, 6, 5, 4.
+
+Trump
+- Before the first trick one player (the chooser) chose a trump suit.
+- If the chooser held Asso, 2 and 3 of one suit, they could declare a cricca: their team gets 3
+  extra points, that suit is trump and the chooser leads the Asso to the first trick.
+
+Play
+- The chooser leads the first trick; the winner of each trick leads the next one.
+- Play goes in this order: You, Next opponent, Partner, Previous opponent, then You again.
+- You must play a card of the suit led if you have one. If you have none, you may play any card,
+  trump included; playing a trump is never compulsory.
+- The highest trump wins the trick; if no trump was played, the highest card of the suit led wins.
+
+Points
+- Asso 1 point; 3, 2, Re, Cavallo, Fante 1/3 point each; 7, 6, 5, 4 nothing.
+- The team that wins the last trick gets 1 extra point.
+- At the end of the hand each team's points are rounded down.
+- Your goal: as many points as possible for your team in this hand, and as few as possible for
+  the opponents.
+
+Each turn you see the hand so far and the cards you may legally play. Reply with exactly one of
+the legal cards, written exactly as in the list (for example: Asso di denari), and nothing else.
+"""
+
 
 def observation_text(obs: Observation, legal: Sequence[int]) -> str:
     """Describe in English what a player sees, for a language model choosing a card.
@@ -126,3 +157,20 @@ def facts_text(obs: Observation) -> str:
     counts = ", ".join(f"{SUIT_NAMES[s]} {n}" for s, n in enumerate(unseen_counts(obs)))
     lines.append(f"- Cards not yet seen, held by the other three players: {counts}.")
     return "\n".join(lines)
+
+
+def move_prompt(obs: Observation, legal: Sequence[int], facts: bool = True) -> str:
+    """Build the per-move message for the language model; the rules go separately in RULES.
+
+    Args:
+        obs: The player's observation, after trump has been chosen.
+        legal: Cards the player may play now.
+        facts: Whether to add the certain facts of ``facts_text``.
+
+    Returns:
+        The text of ``observation_text``, followed by the facts if requested.
+    """
+    text = observation_text(obs, legal)
+    if facts:
+        text += "\n\nCertain facts:\n" + facts_text(obs)
+    return text
