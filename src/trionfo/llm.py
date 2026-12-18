@@ -222,6 +222,8 @@ class LLMAgent:
         effort: Reasoning effort passed to the model, such as "none" or "low".
         facts: Whether the prompt includes the certain facts of ``facts_text``.
         rng: Generator for the random legal card after two failed replies.
+        min_interval: Least number of seconds between the starts of two calls, to stay within
+            the provider's limit of requests per minute.
         calls: One record per model call: move number, attempt, messages, reply, card read (or
             None), tokens and seconds.
         fallbacks: Number of moves played at random after two failed replies.
@@ -235,6 +237,7 @@ class LLMAgent:
         effort: str,
         rng: np.random.Generator,
         facts: bool = True,
+        min_interval: float = 0.0,
     ) -> None:
         """Initialize the agent.
 
@@ -245,6 +248,7 @@ class LLMAgent:
             effort: Reasoning effort passed to the model, such as "none" or "low".
             rng: Generator for the random legal card after two failed replies.
             facts: Whether the prompt includes the certain facts of ``facts_text``.
+            min_interval: Least number of seconds between the starts of two calls.
         """
         self.agent = agent
         self.client = client
@@ -252,9 +256,11 @@ class LLMAgent:
         self.effort = effort
         self.rng = rng
         self.facts = facts
+        self.min_interval = min_interval
         self.calls: list[dict[str, Any]] = []
         self.fallbacks = 0
         self._moves = 0
+        self._last_start = -float("inf")
 
     def cancel_hand(self, hand: tuple[int, ...]) -> bool:
         """Return the cancel decision of the wrapped agent.
@@ -319,6 +325,10 @@ class LLMAgent:
         Returns:
             The text of the reply.
         """
+        wait = self._last_start + self.min_interval - time.monotonic()
+        if wait > 0:
+            time.sleep(wait)
+        self._last_start = time.monotonic()
         start = time.perf_counter()
         response = self.client.responses.create(
             model=self.model,

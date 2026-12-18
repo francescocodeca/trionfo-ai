@@ -1,6 +1,7 @@
 """Tests for the language-model agent: text of an observation, prompt and model calls."""
 
 import re
+import time
 from types import SimpleNamespace
 
 import numpy as np
@@ -409,3 +410,13 @@ def test_a_whole_hand_can_be_played_by_llm_agents(seed):
     assert len(state.past_tricks) == 10
     assert agent.fallbacks == 0
     assert [c["move"] for c in agent.calls] == list(range(1, len(agent.calls) + 1))
+
+
+def test_calls_are_spaced_by_the_minimum_interval():
+    obs, legal = first_move()
+    client = FakeClient([card_name(legal[0])] * 3)
+    agent = LLMAgent(HeuristicAgent(), client, "m", "none", np.random.default_rng(0), True, 0.05)
+    start = time.monotonic()
+    for _ in range(3):
+        agent.play_card(obs, legal)
+    assert time.monotonic() - start >= 0.1
