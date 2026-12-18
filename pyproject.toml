@@ -26,6 +26,9 @@ dev = [
 env = [
     "pettingzoo>=1.25",
 ]
+llm = [
+    "openai>=3.72",
+]
 
 [tool.setuptools.packages.find]
 where = ["src"]
