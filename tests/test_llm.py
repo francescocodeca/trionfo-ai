@@ -8,9 +8,20 @@ import numpy as np
 import pytest
 
 from trionfo.agents import HeuristicAgent
-from trionfo.cards import NUM_PLAYERS, RANK_NAMES, SUIT_NAMES, card_name, deal, strength, suit
+from trionfo.cards import (
+    CARD_POINTS,
+    NUM_PLAYERS,
+    RANK_NAMES,
+    SUIT_NAMES,
+    card_name,
+    deal,
+    strength,
+    suit,
+)
 from trionfo.cards import card_from_names as card
 from trionfo.game import (
+    CANCEL_MAX_THIRDS,
+    can_cancel,
     choose_trump,
     legal_plays,
     legal_trump_choices,
@@ -21,14 +32,21 @@ from trionfo.game import (
     to_move,
 )
 from trionfo.llm import (
+    CHOICE_RULES,
     RULES,
     SEAT_NAMES,
     LLMAgent,
+    cancel_prompt,
+    choice_name,
     facts_text,
+    hand_text,
     move_prompt,
     observation_text,
+    parse_cancel,
     parse_card,
+    parse_choice,
     points_text,
+    trump_prompt,
 )
 from trionfo.play import play_hand
 from trionfo.rules import trick_winner
@@ -294,6 +312,65 @@ def test_move_prompt_adds_the_facts_only_when_asked(seed):
         assert move_prompt(obs, legal) == expected
 
 
+def cards_in_hand_text(text):
+    """Read back the cards listed by hand_text, checking each suit's count."""
+    cards = []
+    for line in text.splitlines()[1:5]:
+        match = re.fullmatch(r"- (\w+) \((\d+)\): (.+)", line)
+        suit_name, count, ranks = match.groups()
+        named = [] if ranks == "none" else ranks.split(", ")
+        assert len(named) == int(count)
+        cards += [card(rank, suit_name) for rank in named]
+    return cards
+
+
+@pytest.mark.parametrize("seed", range(30))
+def test_hand_text_lists_exactly_the_choosers_cards_highest_first(seed):
+    hands = deal(np.random.default_rng(seed))
+    chooser = seed % NUM_PLAYERS
+    cards = cards_in_hand_text(hand_text(hands[chooser]))
+    assert sorted(cards) == sorted(hands[chooser])
+    for s in range(4):
+        in_suit = [c for c in cards if suit(c) == s]
+        assert in_suit == sorted(in_suit, reverse=True)
+
+
+@pytest.mark.parametrize("seed", range(30))
+def test_hand_text_points_match_the_engine_cancel_threshold(seed):
+    hands = deal(np.random.default_rng(seed))
+    line = hand_text(hands[0]).splitlines()[-1]
+    thirds = sum(CARD_POINTS[strength(c)] for c in hands[0])
+    assert line == f"Points in your cards: {points_text(thirds)}."
+    assert (thirds <= CANCEL_MAX_THIRDS) == can_cancel(new_hand(hands, 0))
+
+
+def test_choice_rules_state_the_engine_cancel_threshold():
+    assert f"worth {points_text(CANCEL_MAX_THIRDS)} points or less" in CHOICE_RULES
+
+
+@pytest.mark.parametrize("seed", range(200))
+def test_trump_prompt_lists_exactly_the_legal_choices(seed):
+    hands = deal(np.random.default_rng(seed))
+    legal = legal_trump_choices(new_hand(hands, 0))
+    prompt = trump_prompt(hands[0], legal)
+    assert prompt.startswith(hand_text(hands[0]))
+    line = next(x for x in prompt.splitlines() if x.startswith("Choose the trump suit."))
+    listed = line.removeprefix("Choose the trump suit. Choices: ").removesuffix(".")
+    assert listed.split(", ") == [choice_name(choice) for choice in legal]
+
+
+def test_choice_name_marks_the_cricca():
+    assert choice_name((2, False)) == "spade"
+    assert choice_name((2, True)) == "spade with cricca"
+
+
+def test_cancel_prompt_shows_the_hand_and_asks_cancel_or_play():
+    hand = deal(np.random.default_rng(0))[0]
+    prompt = cancel_prompt(hand)
+    assert prompt.startswith(hand_text(hand))
+    assert prompt.endswith("Reply with exactly one word, cancel or play, and nothing else.")
+
+
 @pytest.mark.parametrize(
     ("reply", "expected"),
     [
@@ -311,8 +388,49 @@ def test_parse_card(reply, expected):
     assert parse_card(reply, legal) == (None if expected is None else card(*expected.split(" di ")))
 
 
+@pytest.mark.parametrize(
+    ("reply", "expected"),
+    [
+        ("spade", (2, False)),
+        ("Spade with cricca.", (2, True)),
+        ("  I choose COPPE\n", (1, False)),
+        ("spade or coppe", None),  # two choices
+        ("spade with cricca, not spade", None),  # two choices
+        ("denari with cricca", None),  # not legal
+        ("hearts", None),
+        ("", None),
+    ],
+)
+def test_parse_choice(reply, expected):
+    legal = [(0, False), (1, False), (2, False), (2, True), (3, False)]
+    assert parse_choice(reply, legal) == expected
+
+
+@pytest.mark.parametrize("seed", range(200))
+def test_every_legal_choice_is_read_back_from_its_name(seed):
+    legal = legal_trump_choices(new_hand(deal(np.random.default_rng(seed)), 0))
+    for choice in legal:
+        assert parse_choice(choice_name(choice), legal) == choice
+
+
+@pytest.mark.parametrize(
+    ("reply", "expected"),
+    [
+        ("cancel", True),
+        ("Play.", False),
+        ("I would CANCEL this hand", True),
+        ("cancel or play", None),
+        ("pass", None),
+        ("", None),
+    ],
+)
+def test_parse_cancel(reply, expected):
+    assert parse_cancel(reply) == expected
+
+
 class FakeClient:
-    """Stands in for openai.OpenAI: replies from a list, or the first legal card if None."""
+    """Stands in for openai.OpenAI: replies from a list, or if None the first legal card, the
+    first trump choice or "play"."""
 
     HEADERS = {"x-ratelimit-remaining-requests": "9", "content-type": "application/json"}
 
@@ -327,9 +445,12 @@ class FakeClient:
         if self.replies is not None:
             reply = self.replies.pop(0)
         else:
-            prompt = request["input"][0]["content"]
-            line = next(x for x in prompt.splitlines() if x.startswith("Legal cards: "))
-            reply = line.removeprefix("Legal cards: ").split(", ")[0]
+            lines = request["input"][0]["content"].splitlines()
+            reply = "play"
+            for prefix in ("Legal cards: ", "Choose the trump suit. Choices: "):
+                for line in lines:
+                    if line.startswith(prefix):
+                        reply = line.removeprefix(prefix).removesuffix(".").split(", ")[0]
         usage = SimpleNamespace(
             input_tokens=100,
             input_tokens_details=SimpleNamespace(cached_tokens=0),
@@ -404,6 +525,78 @@ def test_trump_and_cancel_come_from_the_wrapped_agent():
     legal = legal_trump_choices(new_hand([list(hand)] * 4, 0))
     assert agent.choose_trump(hand, legal) == fixed.choose_trump(hand, legal)
     assert agent.cancel_hand(hand) == fixed.cancel_hand(hand)
+
+
+def choosing_agent(client):
+    return LLMAgent(None, client, "test-model", "none", np.random.default_rng(0))
+
+
+def cancellable_deal():
+    seed = next(s for s in range(1000) if can_cancel(new_hand(deal(np.random.default_rng(s)), 0)))
+    return deal(np.random.default_rng(seed))
+
+
+def test_the_model_chooses_trump_from_its_own_hand_only():
+    hands = deal(np.random.default_rng(0))
+    legal = legal_trump_choices(new_hand(hands, 0))
+    client = FakeClient([choice_name(legal[2])])
+    agent = choosing_agent(client)
+    assert agent.choose_trump(tuple(hands[0]), legal) == legal[2]
+    [request] = client.requests
+    assert request["instructions"] == CHOICE_RULES
+    assert request["input"] == [{"role": "user", "content": trump_prompt(hands[0], legal)}]
+    [call] = agent.calls
+    assert (call["move"], call["kind"], call["read"], call["card"]) == (1, "trump", legal[2], None)
+
+
+@pytest.mark.parametrize(("reply", "expected"), [("cancel", True), ("Play.", False)])
+def test_the_model_decides_whether_to_cancel(reply, expected):
+    hand = tuple(cancellable_deal()[0])
+    client = FakeClient([reply])
+    agent = choosing_agent(client)
+    assert agent.cancel_hand(hand) is expected
+    [request] = client.requests
+    assert request["instructions"] == CHOICE_RULES
+    assert request["input"] == [{"role": "user", "content": cancel_prompt(hand)}]
+    assert (agent.calls[0]["kind"], agent.calls[0]["read"]) == ("cancel", expected)
+
+
+def test_an_invalid_trump_reply_is_retried_with_the_choices_then_taken_at_random():
+    hands = deal(np.random.default_rng(0))
+    legal = legal_trump_choices(new_hand(hands, 0))
+    client = FakeClient(["hearts", "clubs"])
+    agent = choosing_agent(client)
+    assert agent.choose_trump(tuple(hands[0]), legal) in legal
+    retry = client.requests[1]["input"][2]["content"]
+    assert retry.endswith(", ".join(choice_name(choice) for choice in legal) + ".")
+    assert [c["read"] for c in agent.calls] == [None, None] and agent.fallbacks == 1
+
+
+def test_an_invalid_cancel_reply_is_retried():
+    client = FakeClient(["maybe", "cancel"])
+    agent = choosing_agent(client)
+    assert agent.cancel_hand(tuple(cancellable_deal()[0])) is True
+    assert [c["attempt"] for c in agent.calls] == [1, 2] and agent.fallbacks == 0
+
+
+def test_a_cancel_reply_cancels_the_hand_in_the_engine():
+    client = FakeClient(["cancel"])
+    state = play_hand(cancellable_deal(), 0, [choosing_agent(client)] * NUM_PLAYERS)
+    assert state.cancelled and len(client.requests) == 1
+
+
+@pytest.mark.parametrize("seed", range(5))
+def test_a_whole_hand_can_be_played_by_llm_agents_that_choose_trump(seed):
+    client = FakeClient()
+    agent = choosing_agent(client)
+    hands = deal(np.random.default_rng(seed))
+    chooser = seed % NUM_PLAYERS
+    state = play_hand(hands, chooser, [agent] * NUM_PLAYERS)
+    legal = legal_trump_choices(new_hand(hands, chooser))
+    assert len(state.past_tricks) == 10 and (state.trump, state.cricca) == legal[0]
+    kinds = [c["kind"] for c in agent.calls]
+    assert kinds[0] in ("cancel", "trump") and set(kinds[kinds.index("trump") + 1 :]) == {"card"}
+    assert agent.fallbacks == 0
 
 
 @pytest.mark.parametrize("seed", range(5))

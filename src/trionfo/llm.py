@@ -2,14 +2,24 @@
 
 import re
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import Any
 
 import numpy as np
 
 from trionfo.agents import Agent
-from trionfo.cards import NUM_CARDS, NUM_PLAYERS, RANK_NAMES, SUIT_NAMES, card_name
-from trionfo.game import THIRDS_PER_POINT, Observation
+from trionfo.cards import (
+    CARD_POINTS,
+    NUM_CARDS,
+    NUM_PLAYERS,
+    NUM_SUITS,
+    RANK_NAMES,
+    SUIT_NAMES,
+    card_name,
+    strength,
+    suit,
+)
+from trionfo.game import CANCEL_MAX_THIRDS, THIRDS_PER_POINT, Observation
 from trionfo.knowledge import (
     current_winner,
     is_master,
@@ -22,7 +32,8 @@ from trionfo.rules import trick_winner
 
 SEAT_NAMES = ("You", "Next opponent", "Partner", "Previous opponent")
 
-RULES = """\
+# Parts of the rules shared by the card play (RULES) and the choice of trump (CHOICE_RULES).
+_INTRO_AND_CARDS = """\
 You are playing Trionfo, an Italian trick-taking card game, as one of four players.
 
 Players and cards
@@ -30,11 +41,9 @@ Players and cards
 - 40 Italian cards in four suits: denari, coppe, spade, bastoni. Each player holds 10 cards.
 - Order within each suit, highest first: 3, 2, Asso, Re, Cavallo, Fante, 7, 6, 5, 4.
 
-Trump
-- Before the first trick one player (the chooser) chose a trump suit.
-- If the chooser held Asso, 2 and 3 of one suit, they could declare a cricca: their team gets 3
-  extra points, that suit is trump and the chooser leads the Asso to the first trick.
+"""
 
+_PLAY_AND_POINTS = """\
 Play
 - The chooser leads the first trick; the winner of each trick leads the next one.
 - Play goes in this order: You, Next opponent, Partner, Previous opponent, then You again.
@@ -49,9 +58,23 @@ Points
 - Your goal: as many points as possible for your team in this hand, and as few as possible for
   the opponents.
 
+"""
+
+RULES = (
+    _INTRO_AND_CARDS
+    + """\
+Trump
+- Before the first trick one player (the chooser) chose a trump suit.
+- If the chooser held Asso, 2 and 3 of one suit, they could declare a cricca: their team gets 3
+  extra points, that suit is trump and the chooser leads the Asso to the first trick.
+
+"""
+    + _PLAY_AND_POINTS
+    + """\
 Each turn you see the hand so far and the cards you may legally play. Reply with exactly one of
 the legal cards, written exactly as in the list (for example: Asso di denari), and nothing else.
 """
+)
 
 
 def observation_text(obs: Observation, legal: Sequence[int]) -> str:
@@ -115,6 +138,93 @@ def points_text(thirds: int) -> str:
         return str(whole)
     fraction = f"{rest}/{THIRDS_PER_POINT}"
     return fraction if whole == 0 else f"{whole} {fraction}"
+
+
+CHOICE_RULES = (
+    _INTRO_AND_CARDS
+    + f"""\
+Choosing trump
+- You are the chooser of this hand. You have seen your own 10 cards and nothing else.
+- You choose the trump suit, then you lead the first trick.
+- If you hold Asso, 2 and 3 of one suit, you may declare a cricca: your team gets 3 extra points,
+  that suit is trump and you must lead its Asso to the first trick. Declaring is optional.
+- If your 10 cards are worth {points_text(CANCEL_MAX_THIRDS)} points or less, you may cancel the
+  hand instead of choosing trump: the cards are dealt again and the cancelled hand is worth 0
+  points to both teams.
+
+"""
+    + _PLAY_AND_POINTS
+    + """\
+You will be asked one question about this hand. Reply exactly as the question asks, and nothing
+else.
+"""
+)
+
+
+def hand_text(hand: Sequence[int]) -> str:
+    """Describe the chooser's ten cards by suit, for a language model choosing trump.
+
+    Args:
+        hand: The chooser's cards.
+
+    Returns:
+        One line per suit with the number of cards and their ranks, highest first, then the
+        points of the cards.
+    """
+    lines = ["Your hand, by suit (highest first):"]
+    for s in range(NUM_SUITS):
+        ranks = [RANK_NAMES[strength(c)] for c in sorted(hand, reverse=True) if suit(c) == s]
+        lines.append(f"- {SUIT_NAMES[s]} ({len(ranks)}): " + (", ".join(ranks) or "none"))
+    thirds = sum(CARD_POINTS[strength(c)] for c in hand)
+    lines.append(f"Points in your cards: {points_text(thirds)}.")
+    return "\n".join(lines)
+
+
+def choice_name(choice: tuple[int, bool]) -> str:
+    """Name a trump choice as the language model must write it.
+
+    Args:
+        choice: A (trump, cricca) pair, as in ``legal_trump_choices``.
+
+    Returns:
+        The suit name, followed by " with cricca" if the cricca is declared.
+    """
+    trump, cricca = choice
+    return SUIT_NAMES[trump] + (" with cricca" if cricca else "")
+
+
+def trump_prompt(hand: Sequence[int], legal: Sequence[tuple[int, bool]]) -> str:
+    """Build the question on the trump choice; the rules go separately in CHOICE_RULES.
+
+    Args:
+        hand: The chooser's cards.
+        legal: The legal (trump, cricca) pairs, as returned by ``legal_trump_choices``.
+
+    Returns:
+        The text of ``hand_text`` followed by the legal choices and how to reply.
+    """
+    choices = ", ".join(choice_name(choice) for choice in legal)
+    return (
+        hand_text(hand)
+        + f"\n\nChoose the trump suit. Choices: {choices}.\n"
+        + "Reply with exactly one of the choices, written as in the list, and nothing else."
+    )
+
+
+def cancel_prompt(hand: Sequence[int]) -> str:
+    """Build the question on cancelling a hand; the rules go separately in CHOICE_RULES.
+
+    Args:
+        hand: The chooser's cards, worth at most CANCEL_MAX_THIRDS thirds of a point.
+
+    Returns:
+        The text of ``hand_text`` followed by the question and how to reply.
+    """
+    return (
+        hand_text(hand)
+        + "\n\nYou may cancel this hand, worth 0 points to both teams, or play it and then "
+        + "choose trump.\nReply with exactly one word, cancel or play, and nothing else."
+    )
 
 
 def facts_text(obs: Observation) -> str:
@@ -207,33 +317,79 @@ def parse_card(reply: str, legal: Sequence[int]) -> int | None:
     return card if card in legal else None
 
 
-class LLMAgent:
-    """Agent that plays the cards with a language model and leaves the rest to another agent.
+CHOICE_PATTERN = re.compile(rf"\b({'|'.join(SUIT_NAMES)})( with cricca)?\b", re.IGNORECASE)
+CANCEL_PATTERN = re.compile(r"\b(cancel|play)\b", re.IGNORECASE)
 
-    The model sees RULES and ``move_prompt`` of its own observation only. A move with a single
-    legal card is played without calling the model. If the reply is not a single legal card, the
-    model is asked once more; if it fails again, a random legal card is played. Every call is
-    logged in ``calls``.
+
+def parse_choice(reply: str, legal: Sequence[tuple[int, bool]]) -> tuple[int, bool] | None:
+    """Read the trump choice named in a model's reply, if it is a single legal choice.
+
+    Case and surrounding words are ignored, as in ``parse_card``: "Spade with cricca." is read as
+    (spade, cricca declared).
+
+    Args:
+        reply: Text returned by the model.
+        legal: The legal (trump, cricca) pairs, as returned by ``legal_trump_choices``.
+
+    Returns:
+        The (trump, cricca) pair, if the reply names exactly one choice and it is legal;
+        otherwise None.
+    """
+    named = {
+        (SUIT_NAMES.index(match.group(1).lower()), match.group(2) is not None)
+        for match in CHOICE_PATTERN.finditer(reply)
+    }
+    if len(named) != 1:
+        return None
+    choice = named.pop()
+    return choice if choice in legal else None
+
+
+def parse_cancel(reply: str) -> bool | None:
+    """Read a model's answer to the cancel question.
+
+    Args:
+        reply: Text returned by the model.
+
+    Returns:
+        True for "cancel", False for "play", None if the reply contains neither word or both.
+    """
+    named = {match.group(1).lower() for match in CANCEL_PATTERN.finditer(reply)}
+    if len(named) != 1:
+        return None
+    return named.pop() == "cancel"
+
+
+class LLMAgent:
+    """Agent that plays the cards with a language model, and optionally chooses trump with it.
+
+    For the cards the model sees RULES and ``move_prompt`` of its own observation only; for trump
+    and cancelling, CHOICE_RULES and its own ten cards only. A move with a single legal card is
+    played without calling the model. If a reply is not a single legal option, the model is asked
+    once more; if it fails again, a random legal option is taken. Every call is logged in
+    ``calls``.
 
     Attributes:
-        agent: Agent that decides whether to cancel and chooses trump.
+        agent: Agent that decides whether to cancel and chooses trump, or None to let the model
+            decide.
         client: An ``openai.OpenAI`` client, or any object with the same
             ``responses.with_raw_response.create``.
         model: Model name, such as "gpt-6-luna".
         effort: Reasoning effort passed to the model, such as "none" or "low".
         facts: Whether the prompt includes the certain facts of ``facts_text``.
-        rng: Generator for the random legal card after two failed replies.
+        rng: Generator for the random legal option after two failed replies.
         min_interval: Least number of seconds between the starts of two calls, to stay within
             the provider's limit of requests per minute.
-        calls: One record per model call: move number, attempt, messages, reply, card read (or
-            None), tokens, seconds and the provider's x-ratelimit headers (requests and tokens
-            left in the current window).
-        fallbacks: Number of moves played at random after two failed replies.
+        calls: One record per model call: decision number, kind ("card", "trump" or "cancel"),
+            attempt, messages, reply, option read (None if not a single legal one), card named
+            for a card call (even if illegal), tokens, seconds and the provider's x-ratelimit
+            headers (requests and tokens left in the current window).
+        fallbacks: Number of decisions taken at random after two failed replies.
     """
 
     def __init__(
         self,
-        agent: Agent,
+        agent: Agent | None,
         client: Any,
         model: str,
         effort: str,
@@ -244,12 +400,13 @@ class LLMAgent:
         """Initialize the agent.
 
         Args:
-            agent: Agent that decides whether to cancel and chooses trump.
+            agent: Agent that decides whether to cancel and chooses trump, or None to let the
+                model decide.
             client: An ``openai.OpenAI`` client, or any object with the same
-            ``responses.with_raw_response.create``.
+                ``responses.with_raw_response.create``.
             model: Model name, such as "gpt-6-luna".
             effort: Reasoning effort passed to the model, such as "none" or "low".
-            rng: Generator for the random legal card after two failed replies.
+            rng: Generator for the random legal option after two failed replies.
             facts: Whether the prompt includes the certain facts of ``facts_text``.
             min_interval: Least number of seconds between the starts of two calls.
         """
@@ -266,20 +423,25 @@ class LLMAgent:
         self._last_start = -float("inf")
 
     def cancel_hand(self, hand: tuple[int, ...]) -> bool:
-        """Return the cancel decision of the wrapped agent.
+        """Return whether to cancel the hand, from the wrapped agent or the model.
 
         Args:
-            hand: Cards held by the chooser.
+            hand: Cards held by the chooser, who may cancel.
 
         Returns:
             True to cancel the hand, False to play it.
         """
-        return self.agent.cancel_hand(hand)
+        if self.agent is not None:
+            return self.agent.cancel_hand(hand)
+        retry = "That is not a valid answer. Reply with exactly one word: cancel or play."
+        return self._decide(
+            "cancel", CHOICE_RULES, cancel_prompt(hand), parse_cancel, retry, [False, True]
+        )
 
     def choose_trump(
         self, hand: tuple[int, ...], legal: list[tuple[int, bool]]
     ) -> tuple[int, bool]:
-        """Return the trump choice of the wrapped agent.
+        """Return the trump choice of the wrapped agent or the model.
 
         Args:
             hand: Cards held by the chooser.
@@ -288,7 +450,18 @@ class LLMAgent:
         Returns:
             One of the pairs in ``legal``.
         """
-        return self.agent.choose_trump(hand, legal)
+        if self.agent is not None:
+            return self.agent.choose_trump(hand, legal)
+        names = ", ".join(choice_name(choice) for choice in legal)
+        retry = f"That is not one of the choices. Reply with exactly one of: {names}."
+        return self._decide(
+            "trump",
+            CHOICE_RULES,
+            trump_prompt(hand, legal),
+            lambda reply: parse_choice(reply, legal),
+            retry,
+            legal,
+        )
 
     def play_card(self, obs: Observation, legal: list[int]) -> int:
         """Return the card chosen by the model, asking twice at most.
@@ -302,28 +475,64 @@ class LLMAgent:
         """
         if len(legal) == 1:
             return legal[0]
+        names = ", ".join(card_name(c) for c in legal)
+        retry = f"That is not one of your legal cards. Reply with exactly one of: {names}."
+        return self._decide(
+            "card",
+            RULES,
+            move_prompt(obs, legal, self.facts),
+            lambda reply: parse_card(reply, legal),
+            retry,
+            legal,
+        )
+
+    def _decide(
+        self,
+        kind: str,
+        instructions: str,
+        prompt: str,
+        parse: Callable[[str], Any],
+        retry: str,
+        options: Sequence[Any],
+    ) -> Any:
+        """Ask the model for one decision, once more after an invalid reply, then at random.
+
+        Args:
+            kind: "card", "trump" or "cancel", for the log.
+            instructions: The rules sent with the question.
+            prompt: The question.
+            parse: Function of the reply giving the legal option it names, or None.
+            retry: Message sent after an invalid reply.
+            options: The legal options, for the random fallback.
+
+        Returns:
+            The option read from the reply, or a random one after two invalid replies.
+        """
         self._moves += 1
-        messages = [{"role": "user", "content": move_prompt(obs, legal, self.facts)}]
+        messages = [{"role": "user", "content": prompt}]
         for attempt in (1, 2):
-            reply = self._call(messages, attempt)
-            card = parse_card(reply, legal)
-            if card is not None:
-                return card
-            names = ", ".join(card_name(c) for c in legal)
-            retry = f"That is not one of your legal cards. Reply with exactly one of: {names}."
+            reply = self._call(messages, instructions, kind, attempt)
+            value = parse(reply)
+            self.calls[-1]["read"] = value
+            if value is not None:
+                return value
             messages += [
                 {"role": "assistant", "content": reply},
                 {"role": "user", "content": retry},
             ]
         self.fallbacks += 1
-        return legal[int(self.rng.integers(len(legal)))]
+        return options[int(self.rng.integers(len(options)))]
 
-    def _call(self, messages: list[dict[str, str]], attempt: int) -> str:
+    def _call(
+        self, messages: list[dict[str, str]], instructions: str, kind: str, attempt: int
+    ) -> str:
         """Send the messages to the model, log the call and return the reply text.
 
         Args:
-            messages: The conversation of this move so far.
-            attempt: 1 for the first request of the move, 2 for the retry.
+            messages: The conversation of this decision so far.
+            instructions: The rules sent with the question.
+            kind: "card", "trump" or "cancel", for the log.
+            attempt: 1 for the first request of the decision, 2 for the retry.
 
         Returns:
             The text of the reply.
@@ -335,7 +544,7 @@ class LLMAgent:
         start = time.perf_counter()
         raw = self.client.responses.with_raw_response.create(
             model=self.model,
-            instructions=RULES,
+            instructions=instructions,
             input=messages,
             reasoning={"effort": self.effort},
         )
@@ -346,10 +555,11 @@ class LLMAgent:
         self.calls.append(
             {
                 "move": self._moves,
+                "kind": kind,
                 "attempt": attempt,
                 "messages": [dict(m) for m in messages],
                 "reply": reply,
-                "card": parse_card(reply, CARD_BY_NAME.values()),
+                "card": parse_card(reply, CARD_BY_NAME.values()) if kind == "card" else None,
                 "input_tokens": usage.input_tokens,
                 "cached_tokens": usage.input_tokens_details.cached_tokens,
                 "output_tokens": usage.output_tokens,
