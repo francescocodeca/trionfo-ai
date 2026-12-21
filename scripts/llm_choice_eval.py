@@ -8,6 +8,7 @@ answer in hindsight. Needs the ``llm`` extra and OPENAI_API_KEY.
 
 Usage:
     python scripts/llm_choice_eval.py --hands 20
+    python scripts/llm_choice_eval.py --hands 80 --start 915 --only cancel
 """
 
 import argparse
@@ -60,7 +61,7 @@ def trump_hands(n: int) -> list[tuple[tuple[int, ...], list[tuple[int, bool]]]]:
     """Regenerate the first hands of the trump table, as notebook 10 dealt them.
 
     Args:
-        n: Number of hands.
+        n: Number of hands, counted from the first.
 
     Returns:
         For each hand, the chooser's cards and the legal trump choices, in the order of the
@@ -118,10 +119,11 @@ def show(label: str, x: np.ndarray) -> None:
     print(f"  {label:<28} {mean:+.3f} ± {half_width:.3f}")
 
 
-def evaluate_trump(n: int, workers: int, head: TorchQ) -> dict[str, Any]:
-    """Ask the model the trump question on the first hands of the trump table and compare.
+def evaluate_trump(start: int, n: int, workers: int, head: TorchQ) -> dict[str, Any]:
+    """Ask the model the trump question on hands of the trump table and compare.
 
     Args:
+        start: Index of the first hand.
         n: Number of hands.
         workers: Number of threads.
         head: The trump head.
@@ -130,7 +132,7 @@ def evaluate_trump(n: int, workers: int, head: TorchQ) -> dict[str, Any]:
         The record to save: choices, values and call logs.
     """
     table = np.load(RUNS / TRUMP_TABLE)
-    hands = trump_hands(n)
+    hands = trump_hands(start + n)[start:]
     questions = [
         lambda agent, hand=hand, legal=legal: agent.choose_trump(hand, legal)
         for hand, legal in hands
@@ -139,7 +141,7 @@ def evaluate_trump(n: int, workers: int, head: TorchQ) -> dict[str, Any]:
     rows = np.split(np.arange(len(table["hand"])), np.flatnonzero(np.diff(table["hand"])) + 1)
     values: dict[str, list[float]] = {"llm": [], "rule": [], "head": [], "best": []}
     picks: dict[str, list[int]] = {"llm": [], "rule": [], "head": []}
-    for (hand, legal), answer, idx in zip(hands, answers, rows, strict=False):
+    for (hand, legal), answer, idx in zip(hands, answers, rows[start:], strict=False):
         if answer is None:
             continue
         mean = table["g"][idx].mean(axis=1) * TRUMP_TO_POINTS
@@ -171,10 +173,11 @@ def evaluate_trump(n: int, workers: int, head: TorchQ) -> dict[str, Any]:
     }
 
 
-def evaluate_cancel(n: int, workers: int, head: TorchQ) -> dict[str, Any]:
-    """Ask the model the cancel question on the first hands of the cancel table and compare.
+def evaluate_cancel(start: int, n: int, workers: int, head: TorchQ) -> dict[str, Any]:
+    """Ask the model the cancel question on hands of the cancel table and compare.
 
     Args:
+        start: Index of the first hand.
         n: Number of hands.
         workers: Number of threads.
         head: The trump head.
@@ -183,10 +186,10 @@ def evaluate_cancel(n: int, workers: int, head: TorchQ) -> dict[str, Any]:
         The record to save: decisions, values and call logs.
     """
     table = np.load(RUNS / CANCEL_TABLE)
-    hands = [tuple(int(c) for c in hand) for hand in table["hand"][:n]]
+    hands = [tuple(int(c) for c in hand) for hand in table["hand"][start : start + n]]
     questions = [lambda agent, hand=hand: agent.cancel_hand(hand) for hand in hands]
     answers, agents, errors = ask_all(questions, workers)
-    play_value = table["margin"][:n].mean(axis=1) / THIRDS_PER_POINT
+    play_value = table["margin"][start : start + n].mean(axis=1) / THIRDS_PER_POINT
     done = [k for k, a in enumerate(answers) if a is not None]
     cancels = {
         "llm": np.array([answers[k] for k in done]),
@@ -234,15 +237,24 @@ def main() -> None:
     """Run both evaluations, print a summary and save the record."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--hands", type=int, required=True, help="hands per table, up to 1000")
+    parser.add_argument("--start", type=int, default=0, help="index of the first hand")
+    parser.add_argument("--only", choices=["trump", "cancel"], help="run one table only")
     parser.add_argument("--workers", type=int, default=16, help="parallel threads")
     parser.add_argument("--out", type=Path, default=RUNS / "llm_choice")
     args = parser.parse_args()
 
     head = load_head()
-    record: dict[str, Any] = {"model": MODEL, "effort": EFFORT, "hands": args.hands}
+    record: dict[str, Any] = {
+        "model": MODEL,
+        "effort": EFFORT,
+        "start": args.start,
+        "hands": args.hands,
+    }
     for name, evaluate in (("trump", evaluate_trump), ("cancel", evaluate_cancel)):
+        if args.only not in (None, name):
+            continue
         start = time.perf_counter()
-        result = evaluate(args.hands, args.workers, head)
+        result = evaluate(args.start, args.hands, args.workers, head)
         calls = [c for agent_calls in result["calls"] for c in agent_calls]
         result["seconds"] = time.perf_counter() - start
         result["cost_usd"] = cost(calls)
@@ -253,7 +265,10 @@ def main() -> None:
         record[name] = result
 
     args.out.mkdir(parents=True, exist_ok=True)
-    path = args.out / f"hands_{args.hands}.json"
+    name = f"hands_{args.hands}"
+    if args.start or args.only:
+        name = f"hands_{args.start}-{args.start + args.hands - 1}_{args.only or 'both'}"
+    path = args.out / f"{name}.json"
     path.write_text(json.dumps(record, indent=1))
     print(f"saved {path}")
 

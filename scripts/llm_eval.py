@@ -7,6 +7,7 @@ OPENAI_API_KEY.
 
 Usage:
     python scripts/llm_eval.py --deals 4
+    python scripts/llm_eval.py --ids 175 176 177
 """
 
 import argparse
@@ -70,10 +71,16 @@ def call_cost(call: dict) -> float:
 def main() -> None:
     """Play the deals, print a summary and save the differences and the call logs."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--deals", type=int, required=True, help="number of duplicate deals")
+    which = parser.add_mutually_exclusive_group(required=True)
+    which.add_argument("--deals", type=int, help="play deals 0 to DEALS - 1")
+    which.add_argument(
+        "--ids", type=int, nargs="+", help="play only these deals, such as failed ones"
+    )
     parser.add_argument("--workers", type=int, default=16, help="parallel threads")
     parser.add_argument("--out", type=Path, default=ROOT / "runs" / "llm_eval")
     args = parser.parse_args()
+    deal_ids = list(range(args.deals)) if args.ids is None else args.ids
+    name = f"deals_{args.deals}" if args.ids is None else f"ids_{deal_ids[0]}-{deal_ids[-1]}"
 
     card, head = load(CARD_NET, PAIR_SIZE, CARD_WIDTH), load(HEAD, TRUMP_CHOICE_SIZE, HEAD_WIDTH)
     llm_agents: dict[int, LLMAgent] = {}
@@ -93,7 +100,7 @@ def main() -> None:
 
     start = time.perf_counter()
     diffs, errors = parallel_duplicate_differences(
-        make_teams, range(args.deals), DEAL_SEED, args.workers, progress=max(1, args.deals // 20)
+        make_teams, deal_ids, DEAL_SEED, args.workers, progress=max(1, len(deal_ids) // 20)
     )
     seconds = time.perf_counter() - start
 
@@ -105,8 +112,8 @@ def main() -> None:
         mean, half_width = mean_confidence_interval(played)
         print(f"LLM - project agent: {mean:+.2f} ± {half_width:.2f} points per deal")
     print(
-        f"{len(calls)} calls, {cost:.4f} USD; per deal {len(calls) / args.deals:.1f} calls, "
-        f"{cost / args.deals:.5f} USD; random fallbacks "
+        f"{len(calls)} calls, {cost:.4f} USD; per deal {len(calls) / len(deal_ids):.1f} calls, "
+        f"{cost / len(deal_ids):.5f} USD; random fallbacks "
         f"{sum(agent.fallbacks for agent in llm_agents.values())}"
     )
     print(f"median call {np.median([call['seconds'] for call in calls]):.1f} s")
@@ -118,16 +125,16 @@ def main() -> None:
         "card_net": CARD_NET,
         "head": HEAD,
         "deal_seed": DEAL_SEED,
-        "n_deals": args.deals,
+        "deal_ids": deal_ids,
         "workers": args.workers,
         "seconds": seconds,
         "cost_usd": cost,
-        "differences": diffs.tolist(),
+        "differences": diffs.tolist(),  # aligned with deal_ids
         "errors": {str(i): message for i, message in errors.items()},
         "fallbacks": {str(i): agent.fallbacks for i, agent in llm_agents.items()},
         "calls": {str(i): agent.calls for i, agent in llm_agents.items()},
     }
-    path = args.out / f"deals_{args.deals}.json"
+    path = args.out / f"{name}.json"
     path.write_text(json.dumps(record, indent=1))
     print(f"saved {path}")
 
