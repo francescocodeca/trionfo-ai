@@ -1,0 +1,136 @@
+"""Duplicate evaluation of a language model playing the cards against the project's agent.
+
+Both teams cancel and choose trump with the trump head, so they differ only in the card play.
+The deals are played on parallel threads, each with new agents and its own OpenAI client; the
+log of every model call is saved with the differences. Needs the ``llm`` extra and
+OPENAI_API_KEY.
+
+Usage:
+    python scripts/llm_eval.py --deals 4
+"""
+
+import argparse
+import json
+import time
+from pathlib import Path
+
+import numpy as np
+import torch
+from openai import OpenAI
+
+from trionfo.agents import CancelModelAgent, QAgent
+from trionfo.encoding import PAIR_SIZE, TRUMP_CHOICE_SIZE
+from trionfo.evaluation import Teams, mean_confidence_interval, parallel_duplicate_differences
+from trionfo.llm import LLMAgent
+from trionfo.torch_q import HiddenNet, TorchQ
+
+ROOT = Path(__file__).resolve().parents[1]
+CHECKPOINTS = ROOT / "checkpoints"
+DEVICE = torch.device("cpu")
+CARD_NET, CARD_WIDTH = "long_with_chi_200000", 512
+HEAD, HEAD_WIDTH = "cancel_head", 16
+MODEL, EFFORT = "gpt-6-luna", "low"
+# USD per token: input, cached input, output (reasoning included), checked on 17/12/2026.
+PRICE_IN, PRICE_CACHED, PRICE_OUT = 0.10e-6, 0.01e-6, 0.50e-6
+DEAL_SEED = 2029
+AGENT_SEED = 1
+
+
+def load(name: str, size: int, width: int) -> TorchQ:
+    """Load a trained network from the checkpoints folder.
+
+    Args:
+        name: Checkpoint file name without the .pt extension.
+        size: Input size of the network.
+        width: Number of hidden neurons.
+
+    Returns:
+        The network wrapped as a value model, for predictions only.
+    """
+    net = HiddenNet(size, width).to(DEVICE)
+    net.load_state_dict(torch.load(CHECKPOINTS / f"{name}.pt", map_location=DEVICE)["net"])
+    return TorchQ(net, torch.optim.Adam(net.parameters()))
+
+
+def call_cost(call: dict) -> float:
+    """Return the price in USD of one logged model call.
+
+    Args:
+        call: One record of ``LLMAgent.calls``.
+
+    Returns:
+        The cost of its input and output tokens.
+    """
+    fresh = call["input_tokens"] - call["cached_tokens"]
+    return (
+        fresh * PRICE_IN + call["cached_tokens"] * PRICE_CACHED + call["output_tokens"] * PRICE_OUT
+    )
+
+
+def main() -> None:
+    """Play the deals, print a summary and save the differences and the call logs."""
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--deals", type=int, required=True, help="number of duplicate deals")
+    parser.add_argument("--workers", type=int, default=16, help="parallel threads")
+    parser.add_argument("--out", type=Path, default=ROOT / "runs" / "llm_eval")
+    args = parser.parse_args()
+
+    card, head = load(CARD_NET, PAIR_SIZE, CARD_WIDTH), load(HEAD, TRUMP_CHOICE_SIZE, HEAD_WIDTH)
+    llm_agents: dict[int, LLMAgent] = {}
+
+    def project_agent(i: int) -> CancelModelAgent:
+        rng = np.random.default_rng([AGENT_SEED, i])
+        agent = QAgent(card, 0.0, rng, trump_model=head, trump_epsilon=0.0, keep_rows=False)
+        return CancelModelAgent(agent, head)
+
+    def make_teams(i: int) -> Teams:
+        llm = LLMAgent(
+            project_agent(i), OpenAI(max_retries=5), MODEL, EFFORT, np.random.default_rng(i)
+        )
+        llm_agents[i] = llm
+        net = project_agent(i)
+        return (llm, llm), (net, net)
+
+    start = time.perf_counter()
+    diffs, errors = parallel_duplicate_differences(
+        make_teams, range(args.deals), DEAL_SEED, args.workers, progress=max(1, args.deals // 20)
+    )
+    seconds = time.perf_counter() - start
+
+    calls = [call for agent in llm_agents.values() for call in agent.calls]
+    cost = sum(call_cost(call) for call in calls)
+    played = diffs[~np.isnan(diffs)]
+    print(f"{len(played)} deals played, {len(errors)} failed, {seconds:.0f} s")
+    if len(played) >= 2:
+        mean, half_width = mean_confidence_interval(played)
+        print(f"LLM - project agent: {mean:+.2f} ± {half_width:.2f} points per deal")
+    print(
+        f"{len(calls)} calls, {cost:.4f} USD; per deal {len(calls) / args.deals:.1f} calls, "
+        f"{cost / args.deals:.5f} USD; random fallbacks "
+        f"{sum(agent.fallbacks for agent in llm_agents.values())}"
+    )
+    print(f"median call {np.median([call['seconds'] for call in calls]):.1f} s")
+
+    args.out.mkdir(parents=True, exist_ok=True)
+    record = {
+        "model": MODEL,
+        "effort": EFFORT,
+        "card_net": CARD_NET,
+        "head": HEAD,
+        "deal_seed": DEAL_SEED,
+        "n_deals": args.deals,
+        "workers": args.workers,
+        "seconds": seconds,
+        "cost_usd": cost,
+        "differences": diffs.tolist(),
+        "errors": {str(i): message for i, message in errors.items()},
+        "fallbacks": {str(i): agent.fallbacks for i, agent in llm_agents.items()},
+        "calls": {str(i): agent.calls for i, agent in llm_agents.items()},
+    }
+    path = args.out / f"deals_{args.deals}.json"
+    path.write_text(json.dumps(record, indent=1))
+    print(f"saved {path}")
+
+
+if __name__ == "__main__":
+    main()
