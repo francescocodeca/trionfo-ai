@@ -1,6 +1,8 @@
 """Duplicate evaluation of a language model playing the cards against the project's agent.
 
-Both teams cancel and choose trump with the trump head, so they differ only in the card play.
+Both teams cancel with the trump head, and the model's team also chooses trump with it, so the
+teams differ only in the card play. Against the heuristic opponent, that team chooses trump with
+the fixed rule, which the head matches in nearly every hand (+0.004 ± 0.014 points, session 26).
 The deals are played on parallel threads, each with new agents and its own OpenAI client; the
 log of every model call is saved with the differences. Needs the ``llm`` extra and
 OPENAI_API_KEY.
@@ -8,6 +10,7 @@ OPENAI_API_KEY.
 Usage:
     python scripts/llm_eval.py --deals 4
     python scripts/llm_eval.py --ids 175 176 177
+    python scripts/llm_eval.py --deals 200 --opponent heuristic
 """
 
 import argparse
@@ -19,7 +22,7 @@ import numpy as np
 import torch
 from openai import OpenAI
 
-from trionfo.agents import CancelModelAgent, QAgent
+from trionfo.agents import Agent, CancelModelAgent, HeuristicAgent, QAgent
 from trionfo.encoding import PAIR_SIZE, TRUMP_CHOICE_SIZE
 from trionfo.evaluation import Teams, mean_confidence_interval, parallel_duplicate_differences
 from trionfo.llm import LLMAgent
@@ -31,6 +34,9 @@ DEVICE = torch.device("cpu")
 CARD_NET, CARD_WIDTH = "long_with_chi_200000", 512
 HEAD, HEAD_WIDTH = "cancel_head", 16
 MODEL, EFFORT = "gpt-6-luna", "low"
+# Seconds before a call is dropped and retried; the client's default is 600, a real call
+# takes about 10 at most.
+CALL_TIMEOUT = 60
 # USD per token: input, cached input, output (reasoning included), checked on 17/12/2026.
 PRICE_IN, PRICE_CACHED, PRICE_OUT = 0.10e-6, 0.01e-6, 0.50e-6
 DEAL_SEED = 2029
@@ -76,11 +82,14 @@ def main() -> None:
     which.add_argument(
         "--ids", type=int, nargs="+", help="play only these deals, such as failed ones"
     )
+    parser.add_argument("--opponent", choices=["agent", "heuristic"], default="agent")
     parser.add_argument("--workers", type=int, default=16, help="parallel threads")
     parser.add_argument("--out", type=Path, default=ROOT / "runs" / "llm_eval")
     args = parser.parse_args()
     deal_ids = list(range(args.deals)) if args.ids is None else args.ids
     name = f"deals_{args.deals}" if args.ids is None else f"ids_{deal_ids[0]}-{deal_ids[-1]}"
+    if args.opponent == "heuristic":
+        name = f"heuristic_{name}"
 
     card, head = load(CARD_NET, PAIR_SIZE, CARD_WIDTH), load(HEAD, TRUMP_CHOICE_SIZE, HEAD_WIDTH)
     llm_agents: dict[int, LLMAgent] = {}
@@ -92,11 +101,19 @@ def main() -> None:
 
     def make_teams(i: int) -> Teams:
         llm = LLMAgent(
-            project_agent(i), OpenAI(max_retries=5), MODEL, EFFORT, np.random.default_rng(i)
+            project_agent(i),
+            OpenAI(timeout=CALL_TIMEOUT, max_retries=5),
+            MODEL,
+            EFFORT,
+            np.random.default_rng(i),
         )
         llm_agents[i] = llm
-        net = project_agent(i)
-        return (llm, llm), (net, net)
+        opponent: Agent = (
+            project_agent(i)
+            if args.opponent == "agent"
+            else CancelModelAgent(HeuristicAgent(), head)
+        )
+        return (llm, llm), (opponent, opponent)
 
     start = time.perf_counter()
     diffs, errors = parallel_duplicate_differences(
@@ -110,7 +127,7 @@ def main() -> None:
     print(f"{len(played)} deals played, {len(errors)} failed, {seconds:.0f} s")
     if len(played) >= 2:
         mean, half_width = mean_confidence_interval(played)
-        print(f"LLM - project agent: {mean:+.2f} ± {half_width:.2f} points per deal")
+        print(f"LLM - {args.opponent}: {mean:+.2f} ± {half_width:.2f} points per deal")
     print(
         f"{len(calls)} calls, {cost:.4f} USD; per deal {len(calls) / len(deal_ids):.1f} calls, "
         f"{cost / len(deal_ids):.5f} USD; random fallbacks "
@@ -124,6 +141,7 @@ def main() -> None:
         "effort": EFFORT,
         "card_net": CARD_NET,
         "head": HEAD,
+        "opponent": args.opponent,
         "deal_seed": DEAL_SEED,
         "deal_ids": deal_ids,
         "workers": args.workers,

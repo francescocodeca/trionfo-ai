@@ -36,6 +36,9 @@ RUNS = ROOT / "runs"
 DEVICE = torch.device("cpu")
 HEAD, HEAD_WIDTH = "cancel_head", 16
 MODEL, EFFORT = "gpt-6-luna", "low"
+# Seconds before a call is dropped and retried; the client's default is 600, a real call
+# takes about 10 at most.
+CALL_TIMEOUT = 60
 # USD per token: input, cached input, output (reasoning included), checked on 17/12/2026.
 PRICE_IN, PRICE_CACHED, PRICE_OUT = 0.10e-6, 0.01e-6, 0.50e-6
 # Saved tables: notebook 10 (trump, hands from seed 0) and notebook 13 (cancel, seed 2).
@@ -90,7 +93,13 @@ def ask_all(
         their call logs, and the error of each failed question by index.
     """
     agents = [
-        LLMAgent(None, OpenAI(max_retries=5), MODEL, EFFORT, np.random.default_rng(k))
+        LLMAgent(
+            None,
+            OpenAI(timeout=CALL_TIMEOUT, max_retries=5),
+            MODEL,
+            EFFORT,
+            np.random.default_rng(k),
+        )
         for k in range(len(questions))
     ]
     answers: list[Any] = [None] * len(questions)
