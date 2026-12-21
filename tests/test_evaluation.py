@@ -6,8 +6,10 @@ import pytest
 from trionfo.agents import HeuristicAgent, RandomAgent, fixed_trump_choice, ranked_trump_suits
 from trionfo.cards import deal
 from trionfo.evaluation import (
+    duplicate_deal,
     duplicate_differences,
     mean_confidence_interval,
+    parallel_duplicate_differences,
     team_duplicate_differences,
 )
 from trionfo.game import cricca_suits
@@ -121,6 +123,68 @@ def test_team_duplicate_differences_of_mixed_teams_change_sign_when_the_teams_sw
     ba = team_duplicate_differences(other, mixed, 100, np.random.default_rng(0))
     assert np.array_equal(ab, -ba)
     assert np.any(ab != 0)
+
+
+def random_teams(i):
+    a = RandomAgent(np.random.default_rng([1, i]))
+    b = RandomAgent(np.random.default_rng([2, i]))
+    return (a, a), (b, b)
+
+
+class FailingAgent(HeuristicAgent):
+    def play_card(self, obs, legal):
+        raise RuntimeError("network down")
+
+
+def teams_failing_on_tens(i):
+    a = FailingAgent() if i % 10 == 0 else HeuristicAgent()
+    return (a, a), (LowestCardAgent(), LowestCardAgent())
+
+
+def test_parallel_duplicate_differences_match_a_sequential_loop_over_the_same_deals():
+    diffs, errors = parallel_duplicate_differences(random_teams, range(60), seed=3, n_workers=4)
+    expected = []
+    for i in range(60):
+        team_a, team_b = random_teams(i)
+        hands = deal(np.random.default_rng([3, i]))
+        expected.append(duplicate_deal(hands, i % 4, team_a, team_b))
+    assert errors == {}
+    assert np.array_equal(diffs, np.array(expected))
+
+
+def test_parallel_duplicate_differences_give_the_same_value_to_a_deal_played_alone():
+    full, _ = parallel_duplicate_differences(random_teams, range(60), seed=3, n_workers=4)
+    subset, _ = parallel_duplicate_differences(random_teams, [42, 5, 17], seed=3, n_workers=4)
+    assert np.array_equal(subset, full[[42, 5, 17]])
+
+
+def test_parallel_duplicate_differences_record_failed_deals_and_play_the_others():
+    diffs, errors = parallel_duplicate_differences(
+        teams_failing_on_tens, range(40), seed=3, n_workers=4
+    )
+    assert sorted(errors) == [0, 10, 20, 30]
+    assert all("network down" in message for message in errors.values())
+    failed = np.arange(40) % 10 == 0
+    assert np.all(np.isnan(diffs[failed])) and not np.any(np.isnan(diffs[~failed]))
+
+
+def test_parallel_duplicate_differences_build_new_agents_for_every_deal():
+    built = []
+
+    def teams(i):
+        built.append(i)
+        return random_teams(i)
+
+    parallel_duplicate_differences(teams, range(20), seed=3, n_workers=4)
+    assert sorted(built) == list(range(20))
+
+
+def test_parallel_duplicate_differences_print_progress_only_when_asked(capsys):
+    parallel_duplicate_differences(random_teams, range(10), seed=3, n_workers=4)
+    assert capsys.readouterr().out == ""
+    parallel_duplicate_differences(random_teams, range(10), seed=3, n_workers=4, progress=5)
+    lines = capsys.readouterr().out.splitlines()
+    assert [line.split(",")[0] for line in lines] == ["5/10 deals", "10/10 deals"]
 
 
 def test_mean_confidence_interval_known_values():

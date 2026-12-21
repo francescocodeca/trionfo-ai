@@ -1,6 +1,8 @@
 """Evaluation of agents against each other over many hands."""
 
-from collections.abc import Callable
+import time
+from collections.abc import Callable, Sequence
+from concurrent.futures import ThreadPoolExecutor, as_completed
 
 import numpy as np
 
@@ -11,6 +13,39 @@ from trionfo.play import play_hand
 
 # Two-sided 95% quantile of the standard normal distribution.
 Z_95 = 1.96
+
+# The agents of a deal: (team A, team B), each as (first seat, seat across the table).
+Teams = tuple[tuple[Agent, Agent], tuple[Agent, Agent]]
+
+
+def duplicate_deal(
+    hands: list[list[int]],
+    chooser: int,
+    team_a: tuple[Agent, Agent],
+    team_b: tuple[Agent, Agent],
+    trump: tuple[int, bool] | None = None,
+) -> float:
+    """Play one deal twice with the teams swapped and return team A's mean point difference.
+
+    The first agent of each team plays the team's first seat (0 or 1) and the second agent the
+    seat across the table (2 or 3); each keeps its place in the team when the teams swap seats.
+
+    Args:
+        hands: The four hands of the deal, by seat.
+        chooser: Seat that chooses trump in both plays.
+        team_a: The two agents of the first team, in seats 0 and 2 in the first play.
+        team_b: The two agents of the second team, in seats 1 and 3 in the first play.
+        trump: The (trump, cricca) pair imposed in both plays, or None to let the chooser's
+            agent decide.
+
+    Returns:
+        Team A's points minus team B's points, averaged over the two plays.
+    """
+    a_first = [team_a[0], team_b[0], team_a[1], team_b[1]]
+    b_first = [team_b[0], team_a[0], team_b[1], team_a[1]]
+    first = hand_points(play_hand(hands, chooser, a_first, trump))
+    second = hand_points(play_hand(hands, chooser, b_first, trump))
+    return ((first[0] - first[1]) + (second[1] - second[0])) / 2
 
 
 def team_duplicate_differences(
@@ -49,11 +84,7 @@ def team_duplicate_differences(
             if trump is None:
                 diffs[i] = np.nan
                 continue
-        a_first = [team_a[0], team_b[0], team_a[1], team_b[1]]
-        b_first = [team_b[0], team_a[0], team_b[1], team_a[1]]
-        first = hand_points(play_hand(hands, chooser, a_first, trump))
-        second = hand_points(play_hand(hands, chooser, b_first, trump))
-        diffs[i] = ((first[0] - first[1]) + (second[1] - second[0])) / 2
+        diffs[i] = duplicate_deal(hands, chooser, team_a, team_b, trump)
     return diffs
 
 
@@ -85,6 +116,59 @@ def duplicate_differences(
     return team_duplicate_differences(
         (agent_a, agent_a), (agent_b, agent_b), n_deals, rng, trump_rule
     )
+
+
+def parallel_duplicate_differences(
+    make_teams: Callable[[int], Teams],
+    deal_ids: Sequence[int],
+    seed: int,
+    n_workers: int = 16,
+    progress: int = 0,
+) -> tuple[np.ndarray, dict[int, str]]:
+    """Play duplicate deals on parallel threads and return the differences in the given order.
+
+    Deal ``i`` comes from its own generator, ``np.random.default_rng([seed, i])``, and is chosen
+    by seat ``i % 4``, so its cards and chooser do not depend on which thread plays it or when:
+    a failed deal can be played again alone and gives the same cards. Every deal gets new agents
+    from ``make_teams``, so no agent is shared between threads. Threads help when the agents wait
+    on the network (an LLM); for agents that only compute they bring nothing.
+
+    Args:
+        make_teams: Function of the deal id returning new (team A, team B) agents for that deal.
+        deal_ids: Ids of the deals to play, such as range(200).
+        seed: Seed shared by all the deals.
+        n_workers: Number of threads.
+        progress: Print a line every this many finished deals; 0 prints nothing.
+
+    Returns:
+        Array aligned with ``deal_ids``: for each deal, team A's points minus team B's points,
+        averaged over the two plays, NaN if the deal failed; and the error of each failed deal,
+        by deal id.
+    """
+    diffs = np.full(len(deal_ids), np.nan)
+    errors: dict[int, str] = {}
+
+    def play(i: int) -> float:
+        hands = deal(np.random.default_rng([seed, i]))
+        team_a, team_b = make_teams(i)
+        return duplicate_deal(hands, i % NUM_PLAYERS, team_a, team_b)
+
+    start = time.perf_counter()
+    with ThreadPoolExecutor(max_workers=n_workers) as pool:
+        futures = {pool.submit(play, i): k for k, i in enumerate(deal_ids)}
+        for done, future in enumerate(as_completed(futures), start=1):
+            k = futures[future]
+            try:
+                diffs[k] = future.result()
+            except Exception as exc:  # one failed deal must not stop the others
+                errors[deal_ids[k]] = repr(exc)
+            if progress and done % progress == 0:
+                elapsed = time.perf_counter() - start
+                print(
+                    f"{done}/{len(deal_ids)} deals, {len(errors)} failed, {elapsed:.0f} s",
+                    flush=True,
+                )
+    return diffs, errors
 
 
 def mean_confidence_interval(x: np.ndarray, z: float = Z_95) -> tuple[float, float]:
