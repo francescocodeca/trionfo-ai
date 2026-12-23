@@ -35,6 +35,8 @@ from trionfo.game import (
 )
 from trionfo.llm import (
     CHOICE_RULES,
+    MAX_LESSONS,
+    REVIEW_RULES,
     RULES,
     SEAT_NAMES,
     TABLE_SEATS,
@@ -51,6 +53,7 @@ from trionfo.llm import (
     parse_card,
     parse_choice,
     points_text,
+    review_prompt,
     trump_prompt,
 )
 from trionfo.play import play_hand
@@ -469,6 +472,27 @@ def test_finished_hand_text_refuses_hands_not_played_to_the_end():
         finished_hand_text(play_states(0)[-1])
     with pytest.raises(ValueError):
         finished_hand_text(cancel(new_hand(deal(np.random.default_rng(0)), 0)))
+
+
+def test_review_prompt_lists_the_lessons_and_every_hand_in_order():
+    states = [finished_hand(seed) for seed in range(3)]
+    text = review_prompt(states, ["first lesson", "second lesson"])
+    assert text.startswith("Your current lessons:\n1. first lesson\n2. second lesson\n\n")
+    blocks = re.split(r"=== Hand \d of 3 ===\n", text)[1:]
+    assert [block.strip() for block in blocks] == [finished_hand_text(s) for s in states]
+
+
+def test_review_prompt_without_lessons_says_so_and_needs_a_hand():
+    assert review_prompt([finished_hand(0)]).startswith("Your current lessons:\nnone\n\n")
+    with pytest.raises(ValueError):
+        review_prompt([])
+
+
+def test_review_rules_share_the_game_rules_but_not_the_reply_format():
+    shared = RULES[: RULES.index("Each turn you see")]
+    assert REVIEW_RULES.startswith(shared)
+    assert "exactly one of" not in REVIEW_RULES
+    assert f"at most {MAX_LESSONS} lessons" in REVIEW_RULES
 
 
 class FakeClient:

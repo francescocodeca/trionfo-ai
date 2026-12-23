@@ -42,7 +42,8 @@ SEAT_NAMES = ("You", "Next opponent", "Partner", "Previous opponent")
 TABLE_SEATS = ("North", "East", "South", "West")
 TABLE_TEAMS = ("North/South", "East/West")
 
-# Parts of the rules shared by the card play (RULES) and the choice of trump (CHOICE_RULES).
+# Parts of the rules shared by the card play (RULES), the choice of trump (CHOICE_RULES) and the
+# review of finished hands (REVIEW_RULES).
 _INTRO_AND_CARDS = """\
 You are playing Trionfo, an Italian trick-taking card game, as one of four players.
 
@@ -70,15 +71,17 @@ Points
 
 """
 
-RULES = (
-    _INTRO_AND_CARDS
-    + """\
+_TRUMP = """\
 Trump
 - Before the first trick one player (the chooser) chose a trump suit.
 - If the chooser held Asso, 2 and 3 of one suit, they could declare a cricca: their team gets 3
   extra points, that suit is trump and the chooser leads the Asso to the first trick.
 
 """
+
+RULES = (
+    _INTRO_AND_CARDS
+    + _TRUMP
     + _PLAY_AND_POINTS
     + """\
 Each turn you see the hand so far and the cards you may legally play. Reply with exactly one of
@@ -232,6 +235,55 @@ You will be asked one question about this hand. Reply exactly as the question as
 else.
 """
 )
+
+
+MAX_LESSONS = 10
+
+# No strategic hint or example lesson here: the lessons must come from the hands alone.
+REVIEW_RULES = (
+    _INTRO_AND_CARDS
+    + _TRUMP
+    + _PLAY_AND_POINTS
+    + f"""\
+Reviewing finished hands
+- You are not playing now. You will read finished hands with all the cards face up. You played
+  all four seats, and at each turn you saw only that seat's cards and the cards already played.
+- Look for card choices that cost or gained points, and write lessons to play the cards better in
+  future hands with different cards. Trump is chosen by someone else: do not write about it.
+- The result of one hand depends a lot on luck. Prefer what you see in several hands, and judge a
+  choice by what the player could know at that moment, not by the hidden cards.
+- A lesson must be usable by a player who sees only their own cards and the cards already played.
+  Call the players you, partner and opponents, and do not mention single hands or seats.
+- Each lesson is one sentence that says in which situation it applies and what to do.
+- If you already have lessons, check them against the new hands: keep, correct, merge or remove
+  them, and add new ones.
+
+Reply with the complete new list, at most {MAX_LESSONS} lessons, the most useful first, one per
+line, numbered 1., 2., 3. and so on, and nothing else.
+"""
+)
+
+
+def review_prompt(states: Sequence[HandState], lessons: Sequence[str] = ()) -> str:
+    """Build the request to write lessons from finished hands; the rules go in REVIEW_RULES.
+
+    Args:
+        states: Finished hands, none cancelled.
+        lessons: The lessons written so far, in order; empty the first time.
+
+    Returns:
+        The current lessons, numbered, followed by the text of each hand.
+
+    Raises:
+        ValueError: If there are no hands, or one of them is not over or was cancelled.
+    """
+    if not states:
+        raise ValueError("review_prompt needs at least one finished hand")
+    lines = [f"{k}. {lesson}" for k, lesson in enumerate(lessons, start=1)] or ["none"]
+    parts = ["Your current lessons:\n" + "\n".join(lines)]
+    for number, state in enumerate(states, start=1):
+        parts.append(f"=== Hand {number} of {len(states)} ===\n{finished_hand_text(state)}")
+    return "\n\n".join(parts)
 
 
 def hand_text(hand: Sequence[int]) -> str:
