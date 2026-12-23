@@ -600,6 +600,25 @@ def test_lessons_are_not_sent_with_the_trump_and_cancel_questions():
     assert [request["instructions"] for request in client.requests] == [CHOICE_RULES] * 2
 
 
+def test_write_lessons_asks_again_with_the_reason_of_the_refusal():
+    states = [finished_hand(0), finished_hand(1)]
+    client = FakeClient(["If A, do B.", "1. If A, do B."])
+    agent = LLMAgent(None, client, "m", "low", np.random.default_rng(0), lessons=["old lesson"])
+    assert agent.write_lessons(states) == ["If A, do B."]
+    first, second = client.requests
+    assert first["instructions"] == second["instructions"] == REVIEW_RULES
+    assert first["input"][0]["content"] == review_prompt(states, ["old lesson"])
+    assert "line 1 must be a lesson" in second["input"][-1]["content"]
+    assert [call["kind"] for call in agent.calls] == ["lessons"] * 2
+    assert agent.lessons == ("old lesson",)
+
+
+def test_write_lessons_fails_after_two_refused_replies():
+    client = FakeClient(["no list", "no list"])
+    with pytest.raises(ValueError, match="line 1 must"):
+        llm_agent(client).write_lessons([finished_hand(0)])
+
+
 @pytest.mark.parametrize("facts", [True, False])
 def test_a_legal_reply_is_played_and_logged(facts):
     obs, legal = first_move()

@@ -571,10 +571,11 @@ class LLMAgent:
         min_interval: Least number of seconds between the starts of two calls, to stay within
             the provider's limit of requests per minute.
         lessons: Lessons added to the rules when playing a card, not when choosing trump.
-        calls: One record per model call: decision number, kind ("card", "trump" or "cancel"),
-            attempt, messages, reply, option read (None if not a single legal one), card named
-            for a card call (even if illegal), tokens, seconds and the provider's x-ratelimit
-            headers (requests and tokens left in the current window).
+        calls: One record per model call: decision number, kind ("card", "trump", "cancel" or
+            "lessons"), attempt, messages, reply, option read (None if not a single legal one;
+            missing for lessons), card named for a card call (even if illegal), tokens, seconds
+            and the provider's x-ratelimit headers (requests and tokens left in the current
+            window).
         fallbacks: Number of decisions taken at random after two failed replies.
     """
 
@@ -680,6 +681,31 @@ class LLMAgent:
             legal,
         )
 
+    def write_lessons(self, states: Sequence[HandState]) -> list[str]:
+        """Ask the model for its new lessons after reading finished hands, twice at most.
+
+        The model starts from ``lessons``, which is not changed: the new list is for new agents.
+
+        Args:
+            states: Finished hands, none cancelled.
+
+        Returns:
+            The complete new list of lessons, in order.
+
+        Raises:
+            ValueError: If both replies are refused by ``parse_lessons``.
+        """
+        messages = [{"role": "user", "content": review_prompt(states, self.lessons)}]
+        reply = self._call(messages, REVIEW_RULES, "lessons", 1)
+        try:
+            return parse_lessons(reply)
+        except ValueError as error:
+            messages += [
+                {"role": "assistant", "content": reply},
+                {"role": "user", "content": f"Not valid: {error}. Send the complete list again."},
+            ]
+        return parse_lessons(self._call(messages, REVIEW_RULES, "lessons", 2))
+
     def _decide(
         self,
         kind: str,
@@ -725,7 +751,7 @@ class LLMAgent:
         Args:
             messages: The conversation of this decision so far.
             instructions: The rules sent with the question.
-            kind: "card", "trump" or "cancel", for the log.
+            kind: "card", "trump", "cancel" or "lessons", for the log.
             attempt: 1 for the first request of the decision, 2 for the retry.
 
         Returns:
