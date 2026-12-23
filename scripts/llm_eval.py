@@ -12,6 +12,7 @@ Usage:
     python scripts/llm_eval.py --deals 4
     python scripts/llm_eval.py --ids 175 176 177
     python scripts/llm_eval.py --deals 200 --opponent heuristic
+    python scripts/llm_eval.py --deals 200 --opponent heuristic --lessons lessons_1.json
 """
 
 import argparse
@@ -84,6 +85,7 @@ def main() -> None:
         "--ids", type=int, nargs="+", help="play only these deals, such as failed ones"
     )
     parser.add_argument("--opponent", choices=["agent", "heuristic"], default="agent")
+    parser.add_argument("--lessons", type=Path, help=".json file with the lessons to play with")
     parser.add_argument("--workers", type=int, default=16, help="parallel threads")
     parser.add_argument("--out", type=Path, default=ROOT / "runs" / "llm_eval")
     args = parser.parse_args()
@@ -91,6 +93,9 @@ def main() -> None:
     name = f"deals_{args.deals}" if args.ids is None else f"ids_{deal_ids[0]}-{deal_ids[-1]}"
     if args.opponent == "heuristic":
         name = f"heuristic_{name}"
+    lessons = json.loads(args.lessons.read_text())["lessons"] if args.lessons else []
+    if args.lessons:
+        name = f"{args.lessons.stem}_{name}"
     args.out.mkdir(parents=True, exist_ok=True)
     path, deals_path = args.out / f"{name}.json", args.out / f"{name}.jsonl"
     for old in (path, deals_path):
@@ -112,6 +117,7 @@ def main() -> None:
             MODEL,
             EFFORT,
             np.random.default_rng(i),
+            lessons=lessons,
         )
         llm_agents[i] = llm
         opponent: Agent = (
@@ -164,6 +170,7 @@ def main() -> None:
         "card_net": CARD_NET,
         "head": HEAD,
         "opponent": args.opponent,
+        "lessons": lessons,
         "deal_seed": DEAL_SEED,
         "deal_ids": deal_ids,
         "workers": args.workers,
