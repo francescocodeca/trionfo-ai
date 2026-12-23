@@ -22,7 +22,9 @@ from trionfo.cards import card_from_names as card
 from trionfo.game import (
     CANCEL_MAX_THIRDS,
     can_cancel,
+    cancel,
     choose_trump,
+    hand_points,
     legal_plays,
     legal_trump_choices,
     new_hand,
@@ -35,10 +37,13 @@ from trionfo.llm import (
     CHOICE_RULES,
     RULES,
     SEAT_NAMES,
+    TABLE_SEATS,
+    TABLE_TEAMS,
     LLMAgent,
     cancel_prompt,
     choice_name,
     facts_text,
+    finished_hand_text,
     hand_text,
     move_prompt,
     observation_text,
@@ -426,6 +431,44 @@ def test_every_legal_choice_is_read_back_from_its_name(seed):
 )
 def test_parse_cancel(reply, expected):
     assert parse_cancel(reply) == expected
+
+
+def finished_hand(seed):
+    last = play_states(seed)[-1]
+    return play(last, legal_plays(last)[0])
+
+
+@pytest.mark.parametrize("seed", range(30))
+def test_finished_hand_text_shows_the_dealt_hands_and_every_play(seed):
+    text = finished_hand_text(finished_hand(seed))
+    dealt = deal(np.random.default_rng(seed))
+    for seat, name in enumerate(TABLE_SEATS):
+        [line] = re.findall(rf"^- {name}: (.*)$", text, re.MULTILINE)
+        assert sorted(mentioned_cards(line)) == sorted(dealt[seat])
+        plays = re.findall(rf"{name}: {CARD_PATTERN}(?:\*| \||$| ->)", text.split("Tricks")[1])
+        assert sorted(card(*names) for names in plays) == sorted(dealt[seat])
+
+
+@pytest.mark.parametrize("seed", range(30))
+def test_finished_hand_text_points_match_the_engine(seed):
+    state = finished_hand(seed)
+    text = finished_hand_text(state)
+    thirds = dict.fromkeys(TABLE_TEAMS, 0)
+    tricks = re.findall(r"^\d+\. .* -> (\S+) \+(?:(\d+)(?!/))? ?(?:(\d)/3)?", text, re.MULTILINE)
+    assert len(tricks) == 10
+    for team, whole, rest in tricks:
+        thirds[team] += 3 * int(whole or 0) + int(rest or 0)
+    assert tuple(thirds.values()) == team_thirds(state)
+    ours, theirs = hand_points(state)
+    assert text.endswith(f": {TABLE_TEAMS[0]} {ours}, {TABLE_TEAMS[1]} {theirs}.")
+    assert ("cricca included" in text) == state.cricca
+
+
+def test_finished_hand_text_refuses_hands_not_played_to_the_end():
+    with pytest.raises(ValueError):
+        finished_hand_text(play_states(0)[-1])
+    with pytest.raises(ValueError):
+        finished_hand_text(cancel(new_hand(deal(np.random.default_rng(0)), 0)))
 
 
 class FakeClient:

@@ -19,7 +19,14 @@ from trionfo.cards import (
     strength,
     suit,
 )
-from trionfo.game import CANCEL_MAX_THIRDS, THIRDS_PER_POINT, Observation
+from trionfo.game import (
+    CANCEL_MAX_THIRDS,
+    LAST_TRICK_THIRDS,
+    THIRDS_PER_POINT,
+    HandState,
+    Observation,
+    hand_points,
+)
 from trionfo.knowledge import (
     current_winner,
     is_master,
@@ -31,6 +38,9 @@ from trionfo.knowledge import (
 from trionfo.rules import trick_winner
 
 SEAT_NAMES = ("You", "Next opponent", "Partner", "Previous opponent")
+# Names of seats 0-3 in a finished hand, read by no player in particular.
+TABLE_SEATS = ("North", "East", "South", "West")
+TABLE_TEAMS = ("North/South", "East/West")
 
 # Parts of the rules shared by the card play (RULES) and the choice of trump (CHOICE_RULES).
 _INTRO_AND_CARDS = """\
@@ -77,6 +87,25 @@ the legal cards, written exactly as in the list (for example: Asso di denari), a
 )
 
 
+def _plays_text(leader: int, cards: Sequence[int], trump: int, names: Sequence[str]) -> str:
+    """Write a complete trick on one line, in play order, with the winner marked by ``*``.
+
+    Args:
+        leader: Seat that led the trick.
+        cards: The four cards, in play order.
+        trump: The trump suit.
+        names: Names of the four seats.
+
+    Returns:
+        For example "West: 3 di coppe* | North: 4 di coppe | ...".
+    """
+    winner = trick_winner(list(cards), trump)
+    return " | ".join(
+        f"{names[(leader + k) % NUM_PLAYERS]}: {card_name(card)}" + ("*" if k == winner else "")
+        for k, card in enumerate(cards)
+    )
+
+
 def observation_text(obs: Observation, legal: Sequence[int]) -> str:
     """Describe in English what a player sees, for a language model choosing a card.
 
@@ -102,13 +131,7 @@ def observation_text(obs: Observation, legal: Sequence[int]) -> str:
     if obs.past_tricks:
         lines.append("Completed tricks (in play order, winner marked with *):")
         for number, (leader, cards) in enumerate(obs.past_tricks, start=1):
-            winner = trick_winner(list(cards), obs.trump)
-            plays = [
-                f"{SEAT_NAMES[(leader + k) % NUM_PLAYERS]}: {card_name(card)}"
-                + ("*" if k == winner else "")
-                for k, card in enumerate(cards)
-            ]
-            lines.append(f"{number}. " + " | ".join(plays))
+            lines.append(f"{number}. " + _plays_text(leader, cards, obs.trump, SEAT_NAMES))
     else:
         lines.append("Completed tricks: none.")
     lines.append("")
@@ -138,6 +161,56 @@ def points_text(thirds: int) -> str:
         return str(whole)
     fraction = f"{rest}/{THIRDS_PER_POINT}"
     return fraction if whole == 0 else f"{whole} {fraction}"
+
+
+def finished_hand_text(state: HandState) -> str:
+    """Describe a finished hand with all the cards face up, for a model reviewing it.
+
+    Shows every player's cards, so it is only for hands already over: a player still in the hand
+    must get ``observation_text`` instead. Seats have fixed names (North and South against East
+    and West) because the reader is none of the players.
+
+    Args:
+        state: State at the end of the hand, with all ten tricks played.
+
+    Returns:
+        Lines with trump and chooser, the four starting hands, the ten tricks with the winner
+        marked by ``*`` and the points each one gave, and the final points of each team.
+
+    Raises:
+        ValueError: If the hand is not over, or was cancelled.
+    """
+    if len(state.past_tricks) < NUM_CARDS // NUM_PLAYERS:
+        raise ValueError("finished_hand_text needs a hand with all ten tricks played")
+    cricca = "cricca declared" if state.cricca else "no cricca"
+    lines = [
+        f"Trump: {SUIT_NAMES[state.trump]}. Chosen by: {TABLE_SEATS[state.chooser]} ({cricca}).",
+        "",
+        "Starting hands:",
+    ]
+    hands: list[list[int]] = [[] for _ in range(NUM_PLAYERS)]
+    for leader, cards in state.past_tricks:
+        for k, card in enumerate(cards):
+            hands[(leader + k) % NUM_PLAYERS].append(card)
+    for name, hand in zip(TABLE_SEATS, hands, strict=True):
+        lines.append(f"- {name}: " + ", ".join(card_name(c) for c in sorted(hand, reverse=True)))
+    lines += ["", "Tricks (in play order, winner marked with *):"]
+    for number, (leader, cards) in enumerate(state.past_tricks, start=1):
+        winner = (leader + trick_winner(list(cards), state.trump)) % NUM_PLAYERS
+        thirds = sum(CARD_POINTS[strength(c)] for c in cards)
+        last = number == len(state.past_tricks)
+        if last:
+            thirds += LAST_TRICK_THIRDS
+        lines.append(
+            f"{number}. {_plays_text(leader, cards, state.trump, TABLE_SEATS)} -> "
+            f"{TABLE_TEAMS[winner % 2]} +{points_text(thirds)}"
+            + (" (last trick included)" if last else "")
+        )
+    points = hand_points(state)
+    result = ", ".join(f"{t} {p}" for t, p in zip(TABLE_TEAMS, points, strict=True))
+    bonus = ", cricca included" if state.cricca else ""
+    lines += ["", f"Final points (rounded down{bonus}): {result}."]
+    return "\n".join(lines)
 
 
 CHOICE_RULES = (
