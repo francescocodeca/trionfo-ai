@@ -35,6 +35,7 @@ from trionfo.game import (
 )
 from trionfo.llm import (
     CHOICE_RULES,
+    MAX_LESSON_WORDS,
     MAX_LESSONS,
     REVIEW_RULES,
     RULES,
@@ -52,6 +53,7 @@ from trionfo.llm import (
     parse_cancel,
     parse_card,
     parse_choice,
+    parse_lessons,
     points_text,
     review_prompt,
     trump_prompt,
@@ -493,6 +495,34 @@ def test_review_rules_share_the_game_rules_but_not_the_reply_format():
     assert REVIEW_RULES.startswith(shared)
     assert "exactly one of" not in REVIEW_RULES
     assert f"at most {MAX_LESSONS} lessons" in REVIEW_RULES
+    assert f"at most {MAX_LESSON_WORDS} words" in REVIEW_RULES
+
+
+def test_parse_lessons_reads_a_numbered_list():
+    longest = " ".join(["word"] * MAX_LESSON_WORDS)
+    lessons = ["If A, do B.", "With 3 cards in hand, do C.", longest]
+    reply = "\n\n".join(f"  {k}. {lesson} " for k, lesson in enumerate(lessons, start=1))
+    assert parse_lessons(reply) == lessons
+    full = [f"lesson {k}" for k in range(MAX_LESSONS)]
+    assert parse_lessons("\n".join(f"{k}. {x}" for k, x in enumerate(full, start=1))) == full
+
+
+@pytest.mark.parametrize(
+    ("reply", "reason"),
+    [
+        ("", "got 0"),
+        ("\n".join(f"{k}. a" for k in range(1, MAX_LESSONS + 2)), f"got {MAX_LESSONS + 1}"),
+        ("Here are the lessons:\n1. If A, do B.", "line 1 must"),
+        ("1. If A, do B.\n3. If C, do D.", "line 2 must"),
+        ("- If A, do B.", "line 1 must"),
+        ("1. " + "word " * (MAX_LESSON_WORDS + 1), f"has {MAX_LESSON_WORDS + 1} words"),
+        ("1. If A, do B.\n2. When West leads, do C.", '"West"'),
+        ("1. As in Hand 12, do B.", '"Hand 12"'),
+    ],
+)
+def test_parse_lessons_refuses_a_wrong_reply_and_says_why(reply, reason):
+    with pytest.raises(ValueError, match=reason):
+        parse_lessons(reply)
 
 
 class FakeClient:

@@ -237,7 +237,8 @@ else.
 )
 
 
-MAX_LESSONS = 10
+# The lessons are sent again with every card to play, so their length is paid thousands of times.
+MAX_LESSONS, MAX_LESSON_WORDS = 10, 40
 
 # No strategic hint or example lesson here: the lessons must come from the hands alone.
 REVIEW_RULES = (
@@ -254,7 +255,8 @@ Reviewing finished hands
   choice by what the player could know at that moment, not by the hidden cards.
 - A lesson must be usable by a player who sees only their own cards and the cards already played.
   Call the players you, partner and opponents, and do not mention single hands or seats.
-- Each lesson is one sentence that says in which situation it applies and what to do.
+- Each lesson is one sentence of at most {MAX_LESSON_WORDS} words that says in which situation it
+  applies and what to do.
 - If you already have lessons, check them against the new hands: keep, correct, merge or remove
   them, and add new ones.
 
@@ -284,6 +286,46 @@ def review_prompt(states: Sequence[HandState], lessons: Sequence[str] = ()) -> s
     for number, state in enumerate(states, start=1):
         parts.append(f"=== Hand {number} of {len(states)} ===\n{finished_hand_text(state)}")
     return "\n\n".join(parts)
+
+
+LESSON_PATTERN = re.compile(r"(\d+)\.\s+(\S.*)")
+# A lesson about one seat or one hand is of no use in another hand.
+SPECIFIC_PATTERN = re.compile(rf"\b(?:{'|'.join(TABLE_SEATS)}|[Hh]ands? \d+)\b")
+
+
+def parse_lessons(reply: str) -> list[str]:
+    """Read the numbered lessons in a model's reply, refusing the whole reply if one is wrong.
+
+    Args:
+        reply: Text returned by the model for ``review_prompt``.
+
+    Returns:
+        The lessons in order, without their numbers.
+
+    Raises:
+        ValueError: If the reply is not a list numbered from 1 with one lesson per line, has no
+            lessons or more than MAX_LESSONS, or a lesson is longer than MAX_LESSON_WORDS words
+            or names a seat or a single hand. The message says what is wrong, so that it can be
+            sent back to the model.
+    """
+    lines = [line.strip() for line in reply.splitlines() if line.strip()]
+    if not 1 <= len(lines) <= MAX_LESSONS:
+        raise ValueError(f"write from 1 to {MAX_LESSONS} lessons, one per line; got {len(lines)}")
+    lessons = []
+    for number, line in enumerate(lines, start=1):
+        match = LESSON_PATTERN.fullmatch(line)
+        if match is None or int(match.group(1)) != number:
+            raise ValueError(f'line {number} must be a lesson starting with "{number}. "')
+        lesson = match.group(2)
+        words = len(lesson.split())
+        if words > MAX_LESSON_WORDS:
+            raise ValueError(f"lesson {number} has {words} words, the limit is {MAX_LESSON_WORDS}")
+        if found := SPECIFIC_PATTERN.search(lesson):
+            raise ValueError(
+                f'lesson {number} mentions "{found.group(0)}": do not name seats or single hands'
+            )
+        lessons.append(lesson)
+    return lessons
 
 
 def hand_text(hand: Sequence[int]) -> str:
