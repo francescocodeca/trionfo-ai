@@ -2,12 +2,15 @@
 
 from dataclasses import dataclass, replace
 
+import numpy as np
+
 from trionfo.cards import (
     CARD_POINTS,
     NUM_PLAYERS,
     NUM_STRENGTHS,
     NUM_SUITS,
     card_from_names,
+    deal,
     strength,
 )
 from trionfo.rules import legal_cards, trick_winner
@@ -166,6 +169,26 @@ def can_cancel(state: HandState) -> bool:
     """
     hand = state.hands[state.chooser]
     return sum(CARD_POINTS[strength(c)] for c in hand) <= CANCEL_MAX_THIRDS
+
+
+def cancellable_deal(rng: np.random.Generator, chooser: int) -> list[list[int]]:
+    """Deal until the chooser gets a hand it may cancel, and return the whole deal.
+
+    Deals that do not qualify are thrown away, so every deal with a cancellable hand is equally
+    likely, as at a real table when such a hand comes up. About one deal in 15 qualifies.
+
+    Args:
+        rng: Random generator; the same seed gives the same deal.
+        chooser: Seat that chooses trump, in 0..3.
+
+    Returns:
+        One sorted list of cards per player, indexed by seat 0..3, with the chooser's ten cards
+        worth at most CANCEL_MAX_THIRDS thirds of a point.
+    """
+    while True:
+        hands = deal(rng)
+        if can_cancel(new_hand(hands, chooser)):
+            return hands
 
 
 def cancel(state: HandState) -> HandState:

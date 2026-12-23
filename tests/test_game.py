@@ -10,6 +10,7 @@ from trionfo.cards import card_from_names as card
 from trionfo.game import (
     can_cancel,
     cancel,
+    cancellable_deal,
     choose_trump,
     chooser_margin,
     cricca_suits,
@@ -139,6 +140,18 @@ def test_can_cancel_counts_only_card_points_of_the_chooser(chooser_cards, expect
     hands = [chooser_cards, others, [], []]
     assert can_cancel(new_hand(hands, 0)) is expected
     assert can_cancel(new_hand(hands, 1)) is False
+
+
+@pytest.mark.parametrize("seed", range(20))
+def test_cancellable_deal_is_the_first_deal_the_chooser_may_cancel(seed):
+    chooser = seed % 4
+    hands = cancellable_deal(np.random.default_rng(seed), chooser)
+    assert sorted(c for hand in hands for c in hand) == list(range(NUM_CARDS))
+    rng = np.random.default_rng(seed)
+    deals = [deal(rng)]
+    while not can_cancel(new_hand(deals[-1], chooser)):
+        deals.append(deal(rng))
+    assert hands == deals[-1]
 
 
 @pytest.mark.parametrize("chooser", range(4))
