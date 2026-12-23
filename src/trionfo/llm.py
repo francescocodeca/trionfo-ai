@@ -328,6 +328,29 @@ def parse_lessons(reply: str) -> list[str]:
     return lessons
 
 
+def play_rules(lessons: Sequence[str] = ()) -> str:
+    """Build the instructions sent with every card to play: the rules, then the lessons.
+
+    The text is the same for every card of a run, and what changes (the hand) goes in the
+    message after it, so the provider can serve the common part from its cache.
+
+    Args:
+        lessons: Lessons from ``parse_lessons``, in order; without any the text is RULES.
+
+    Returns:
+        RULES, followed by the numbered lessons if there are any.
+    """
+    if not lessons:
+        return RULES
+    lines = "\n".join(f"{k}. {lesson}" for k, lesson in enumerate(lessons, start=1))
+    return (
+        RULES
+        + "\nLessons you wrote after reviewing hands you played (use them when they apply):\n"
+        + lines
+        + "\n"
+    )
+
+
 def hand_text(hand: Sequence[int]) -> str:
     """Describe the chooser's ten cards by suit, for a language model choosing trump.
 
@@ -530,11 +553,11 @@ def parse_cancel(reply: str) -> bool | None:
 class LLMAgent:
     """Agent that plays the cards with a language model, and optionally chooses trump with it.
 
-    For the cards the model sees RULES and ``move_prompt`` of its own observation only; for trump
-    and cancelling, CHOICE_RULES and its own ten cards only. A move with a single legal card is
-    played without calling the model. If a reply is not a single legal option, the model is asked
-    once more; if it fails again, a random legal option is taken. Every call is logged in
-    ``calls``.
+    For the cards the model sees RULES, its lessons if any, and ``move_prompt`` of its own
+    observation only; for trump and cancelling, CHOICE_RULES and its own ten cards only. A move
+    with a single legal card is played without calling the model. If a reply is not a single
+    legal option, the model is asked once more; if it fails again, a random legal option is taken.
+    Every call is logged in ``calls``.
 
     Attributes:
         agent: Agent that decides whether to cancel and chooses trump, or None to let the model
@@ -547,6 +570,7 @@ class LLMAgent:
         rng: Generator for the random legal option after two failed replies.
         min_interval: Least number of seconds between the starts of two calls, to stay within
             the provider's limit of requests per minute.
+        lessons: Lessons added to the rules when playing a card, not when choosing trump.
         calls: One record per model call: decision number, kind ("card", "trump" or "cancel"),
             attempt, messages, reply, option read (None if not a single legal one), card named
             for a card call (even if illegal), tokens, seconds and the provider's x-ratelimit
@@ -563,6 +587,7 @@ class LLMAgent:
         rng: np.random.Generator,
         facts: bool = True,
         min_interval: float = 0.0,
+        lessons: Sequence[str] = (),
     ) -> None:
         """Initialize the agent.
 
@@ -576,6 +601,7 @@ class LLMAgent:
             rng: Generator for the random legal option after two failed replies.
             facts: Whether the prompt includes the certain facts of ``facts_text``.
             min_interval: Least number of seconds between the starts of two calls.
+            lessons: Lessons added to the rules when playing a card.
         """
         self.agent = agent
         self.client = client
@@ -584,6 +610,7 @@ class LLMAgent:
         self.rng = rng
         self.facts = facts
         self.min_interval = min_interval
+        self.lessons = tuple(lessons)
         self.calls: list[dict[str, Any]] = []
         self.fallbacks = 0
         self._moves = 0
@@ -646,7 +673,7 @@ class LLMAgent:
         retry = f"That is not one of your legal cards. Reply with exactly one of: {names}."
         return self._decide(
             "card",
-            RULES,
+            play_rules(self.lessons),
             move_prompt(obs, legal, self.facts),
             lambda reply: parse_card(reply, legal),
             retry,

@@ -54,6 +54,7 @@ from trionfo.llm import (
     parse_card,
     parse_choice,
     parse_lessons,
+    play_rules,
     points_text,
     review_prompt,
     trump_prompt,
@@ -572,6 +573,31 @@ def test_a_single_legal_card_is_played_without_calling_the_model():
     obs, legal = first_move()
     assert llm_agent(client).play_card(obs, legal[:1]) == legal[0]
     assert client.requests == []
+
+
+def test_lessons_follow_the_rules_of_every_card_and_nothing_else_changes():
+    lessons = ["If A, do B.", "If C, do D."]
+    obs, legal = first_move()
+    requests = []
+    for given in ((), lessons):
+        client = FakeClient()
+        rng = np.random.default_rng(0)
+        LLMAgent(HeuristicAgent(), client, "m", "low", rng, lessons=given).play_card(obs, legal)
+        requests += client.requests
+    without, with_lessons = requests
+    assert without["instructions"] == RULES == play_rules()
+    assert with_lessons["instructions"].startswith(RULES)
+    assert with_lessons["instructions"].endswith("\n1. If A, do B.\n2. If C, do D.\n")
+    assert with_lessons | {"instructions": RULES} == without
+
+
+def test_lessons_are_not_sent_with_the_trump_and_cancel_questions():
+    client = FakeClient()
+    agent = LLMAgent(None, client, "m", "low", np.random.default_rng(0), lessons=["If A, do B."])
+    state = new_hand(deal(np.random.default_rng(0)), 0)
+    agent.choose_trump(state.hands[0], legal_trump_choices(state))
+    agent.cancel_hand(state.hands[0])
+    assert [request["instructions"] for request in client.requests] == [CHOICE_RULES] * 2
 
 
 @pytest.mark.parametrize("facts", [True, False])
