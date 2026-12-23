@@ -4,7 +4,9 @@ No card is played here: each chooser's hand was already played with every legal 
 the hands that may be cancelled, with the fixed rule's trump) over 100 deals of the other cards,
 by the card network in all four seats. The model answers the question on each hand, and the mean
 margin of its answer is compared, hand by hand, with the fixed rule, the trump head and the best
-answer in hindsight. Needs the ``llm`` extra and OPENAI_API_KEY.
+answer in hindsight. Each answer is saved as soon as it arrives, with the log of its model calls,
+as one line of a .jsonl file; the whole run is saved at the end as one .json file. Needs the
+``llm`` extra and OPENAI_API_KEY.
 
 Usage:
     python scripts/llm_choice_eval.py --hands 20
@@ -16,6 +18,7 @@ import json
 import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -46,6 +49,8 @@ TRUMP_TABLE, TRUMP_HAND_SEED = "trump_redeal.npz", 0
 CANCEL_TABLE = "cancel_redeal_eval_seed2.npz"
 # The trump table holds margins in thirds divided by 35; the cancel table in thirds.
 TRUMP_TO_POINTS = 35 / THIRDS_PER_POINT
+# Called with each finished question: its index, its agent, the answer and the error (or None).
+OnDone = Callable[[int, LLMAgent, Any, str | None], None]
 
 
 def load_head() -> TorchQ:
@@ -79,14 +84,44 @@ def trump_hands(n: int) -> list[tuple[tuple[int, ...], list[tuple[int, bool]]]]:
     return hands
 
 
+def save_answer(
+    path: Path, table: str, start: int, k: int, agent: LLMAgent, answer: Any, error: str | None
+) -> None:
+    """Append one answer to the .jsonl file of the run.
+
+    Args:
+        path: The file, created if missing.
+        table: "trump" or "cancel".
+        start: Index in the table of the first hand of the run.
+        k: Index of the question in the run.
+        agent: The agent that answered, with its call log.
+        answer: The (trump, cricca) pair or the cancel decision; None if the question failed.
+        error: The error of a failed question, or None.
+    """
+    line = {
+        "table": table,
+        "hand": start + k,
+        "answer": answer,
+        "error": error,
+        "fallbacks": agent.fallbacks,
+        "calls": agent.calls,
+    }
+    with path.open("a") as file:
+        file.write(json.dumps(line) + "\n")
+
+
 def ask_all(
-    questions: list[Callable[[LLMAgent], Any]], workers: int
+    questions: list[Callable[[LLMAgent], Any]], workers: int, on_done: OnDone
 ) -> tuple[list[Any], list[LLMAgent], dict[int, str]]:
     """Ask the model every question on parallel threads, each with a new agent and client.
+
+    If the run is interrupted (Ctrl-C), the questions not yet asked are dropped; the few in
+    progress are lost.
 
     Args:
         questions: Functions of an LLMAgent returning its answer to one question.
         workers: Number of threads.
+        on_done: Called from the calling thread as soon as each question finishes.
 
     Returns:
         The answers in the order of the questions (None for a failed one), the agents with
@@ -106,14 +141,19 @@ def ask_all(
     errors: dict[int, str] = {}
     with ThreadPoolExecutor(max_workers=workers) as pool:
         futures = {pool.submit(q, agents[k]): k for k, q in enumerate(questions)}
-        for done, future in enumerate(as_completed(futures), start=1):
-            k = futures[future]
-            try:
-                answers[k] = future.result()
-            except Exception as exc:  # one failed question must not stop the others
-                errors[k] = repr(exc)
-            if done % max(1, len(questions) // 10) == 0:
-                print(f"  {done}/{len(questions)} answered, {len(errors)} failed", flush=True)
+        try:
+            for done, future in enumerate(as_completed(futures), start=1):
+                k = futures[future]
+                try:
+                    answers[k] = future.result()
+                except Exception as exc:  # one failed question must not stop the others
+                    errors[k] = repr(exc)
+                on_done(k, agents[k], answers[k], errors.get(k))
+                if done % max(1, len(questions) // 10) == 0:
+                    print(f"  {done}/{len(questions)} answered, {len(errors)} failed", flush=True)
+        except BaseException:  # KeyboardInterrupt is not an Exception
+            pool.shutdown(wait=False, cancel_futures=True)
+            raise
     return answers, agents, errors
 
 
@@ -128,7 +168,9 @@ def show(label: str, x: np.ndarray) -> None:
     print(f"  {label:<28} {mean:+.3f} ± {half_width:.3f}")
 
 
-def evaluate_trump(start: int, n: int, workers: int, head: TorchQ) -> dict[str, Any]:
+def evaluate_trump(
+    start: int, n: int, workers: int, head: TorchQ, on_done: OnDone
+) -> dict[str, Any]:
     """Ask the model the trump question on hands of the trump table and compare.
 
     Args:
@@ -136,6 +178,7 @@ def evaluate_trump(start: int, n: int, workers: int, head: TorchQ) -> dict[str, 
         n: Number of hands.
         workers: Number of threads.
         head: The trump head.
+        on_done: Called with each finished question, to save it.
 
     Returns:
         The record to save: choices, values and call logs.
@@ -146,7 +189,7 @@ def evaluate_trump(start: int, n: int, workers: int, head: TorchQ) -> dict[str, 
         lambda agent, hand=hand, legal=legal: agent.choose_trump(hand, legal)
         for hand, legal in hands
     ]
-    answers, agents, errors = ask_all(questions, workers)
+    answers, agents, errors = ask_all(questions, workers, on_done)
     rows = np.split(np.arange(len(table["hand"])), np.flatnonzero(np.diff(table["hand"])) + 1)
     values: dict[str, list[float]] = {"llm": [], "rule": [], "head": [], "best": []}
     picks: dict[str, list[int]] = {"llm": [], "rule": [], "head": []}
@@ -182,7 +225,9 @@ def evaluate_trump(start: int, n: int, workers: int, head: TorchQ) -> dict[str, 
     }
 
 
-def evaluate_cancel(start: int, n: int, workers: int, head: TorchQ) -> dict[str, Any]:
+def evaluate_cancel(
+    start: int, n: int, workers: int, head: TorchQ, on_done: OnDone
+) -> dict[str, Any]:
     """Ask the model the cancel question on hands of the cancel table and compare.
 
     Args:
@@ -190,6 +235,7 @@ def evaluate_cancel(start: int, n: int, workers: int, head: TorchQ) -> dict[str,
         n: Number of hands.
         workers: Number of threads.
         head: The trump head.
+        on_done: Called with each finished question, to save it.
 
     Returns:
         The record to save: decisions, values and call logs.
@@ -197,7 +243,7 @@ def evaluate_cancel(start: int, n: int, workers: int, head: TorchQ) -> dict[str,
     table = np.load(RUNS / CANCEL_TABLE)
     hands = [tuple(int(c) for c in hand) for hand in table["hand"][start : start + n]]
     questions = [lambda agent, hand=hand: agent.cancel_hand(hand) for hand in hands]
-    answers, agents, errors = ask_all(questions, workers)
+    answers, agents, errors = ask_all(questions, workers, on_done)
     play_value = table["margin"][start : start + n].mean(axis=1) / THIRDS_PER_POINT
     done = [k for k, a in enumerate(answers) if a is not None]
     cancels = {
@@ -251,6 +297,14 @@ def main() -> None:
     parser.add_argument("--workers", type=int, default=16, help="parallel threads")
     parser.add_argument("--out", type=Path, default=RUNS / "llm_choice")
     args = parser.parse_args()
+    run = f"hands_{args.hands}"
+    if args.start or args.only:
+        run = f"hands_{args.start}-{args.start + args.hands - 1}_{args.only or 'both'}"
+    args.out.mkdir(parents=True, exist_ok=True)
+    path, answers_path = args.out / f"{run}.json", args.out / f"{run}.jsonl"
+    for old in (path, answers_path):
+        if old.exists():
+            parser.error(f"{old} already exists: move it or choose another --out")
 
     head = load_head()
     record: dict[str, Any] = {
@@ -263,7 +317,8 @@ def main() -> None:
         if args.only not in (None, name):
             continue
         start = time.perf_counter()
-        result = evaluate(args.start, args.hands, args.workers, head)
+        save = partial(save_answer, answers_path, name, args.start)
+        result = evaluate(args.start, args.hands, args.workers, head, save)
         calls = [c for agent_calls in result["calls"] for c in agent_calls]
         result["seconds"] = time.perf_counter() - start
         result["cost_usd"] = cost(calls)
@@ -273,11 +328,6 @@ def main() -> None:
         )
         record[name] = result
 
-    args.out.mkdir(parents=True, exist_ok=True)
-    name = f"hands_{args.hands}"
-    if args.start or args.only:
-        name = f"hands_{args.start}-{args.start + args.hands - 1}_{args.only or 'both'}"
-    path = args.out / f"{name}.json"
     path.write_text(json.dumps(record, indent=1))
     print(f"saved {path}")
 
