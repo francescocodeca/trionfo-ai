@@ -481,6 +481,85 @@ def parse_mistakes(reply: str, state: HandState) -> list[Mistake]:
     return mistakes
 
 
+# As in REVIEW_RULES, no strategic hint: only how to go from the list to the lessons.
+MISTAKES_REVIEW_RULES = (
+    _INTRO_AND_CARDS
+    + _TRUMP
+    + _PLAY_AND_POINTS
+    + f"""\
+From mistakes to lessons
+- You are not playing now. You played some hands, then read each one again and listed the card
+  choices you judged wrong. You will read that list: what was on the table when you had to play,
+  the card you played, the card you now think was better, and why.
+- Some of these judgements may be wrong. Look for mistakes of the same kind made in several
+  hands: they are the ones to correct.
+- Write lessons that would have avoided them, for future hands with different cards. Every lesson
+  must come from the list: leave out general advice that the list does not support.
+- Describe the situation precisely enough to recognise it at the table, seeing only your own
+  cards and the cards already played, and say what to do in it.
+- Call the players you, partner and opponents, and do not mention single hands or seats.
+- Each lesson is one sentence of at most {MAX_LESSON_WORDS} words.
+- If you already have lessons, check them against the list: keep, correct, merge or remove them,
+  and add new ones.
+
+Reply with the complete new list, at most {MAX_LESSONS} lessons, the most useful first, one per
+line, numbered 1., 2., 3. and so on, and nothing else.
+"""
+)
+
+
+def mistake_text(state: HandState, mistake: Mistake) -> str:
+    """Describe one mistake with what was on the table, from the side of who made it.
+
+    Args:
+        state: The finished hand.
+        mistake: One of its mistakes, from ``parse_mistakes``.
+
+    Returns:
+        One line with trump, trick number, the cards already on the table, the card played, the
+        better one and the reason.
+    """
+    leader, cards = state.past_tricks[mistake.trick - 1]
+    before = [
+        f"{SEAT_NAMES[(leader + k - mistake.seat) % NUM_PLAYERS]}: {card_name(card)}"
+        for k, card in enumerate(cards[: (mistake.seat - leader) % NUM_PLAYERS])
+    ]
+    table = f"On the table: {', '.join(before)}." if before else "You led."
+    return (
+        f"Trump {SUIT_NAMES[state.trump]}, trick {mistake.trick}. {table} "
+        f"You played {card_name(mistake.played)}, better {card_name(mistake.better)}. "
+        f"{mistake.reason}"
+    )
+
+
+def mistakes_review_prompt(
+    reviews: Sequence[tuple[HandState, Sequence[Mistake]]], lessons: Sequence[str] = ()
+) -> str:
+    """Build the request to write lessons from the mistakes of several hands.
+
+    The rules go separately in MISTAKES_REVIEW_RULES.
+
+    Args:
+        reviews: Each finished hand with its mistakes; a hand may have none.
+        lessons: The lessons written so far, in order; empty the first time.
+
+    Returns:
+        The current lessons, numbered, followed by the mistakes grouped by hand.
+
+    Raises:
+        ValueError: If no hand has a mistake.
+    """
+    if not any(mistakes for _, mistakes in reviews):
+        raise ValueError("mistakes_review_prompt needs at least one mistake")
+    lines = [f"{k}. {lesson}" for k, lesson in enumerate(lessons, start=1)] or ["none"]
+    parts = ["Your current lessons:\n" + "\n".join(lines), "Your mistakes:"]
+    for number, (state, mistakes) in enumerate(reviews, start=1):
+        if mistakes:
+            texts = [f"- {mistake_text(state, mistake)}" for mistake in mistakes]
+            parts.append(f"Hand {number}\n" + "\n".join(texts))
+    return "\n\n".join(parts)
+
+
 def play_rules(lessons: Sequence[str] = ()) -> str:
     """Build the instructions sent with every card to play: the rules, then the lessons.
 
@@ -850,6 +929,25 @@ class LLMAgent:
         """
         prompt = review_prompt(states, self.lessons)
         return self._ask_list(prompt, REVIEW_RULES, "lessons", parse_lessons)
+
+    def write_lessons_from_mistakes(
+        self, reviews: Sequence[tuple[HandState, Sequence[Mistake]]]
+    ) -> list[str]:
+        """Ask the model for its new lessons after reading its mistakes, twice at most.
+
+        As in ``write_lessons``, the model starts from ``lessons``, which is not changed.
+
+        Args:
+            reviews: Each finished hand with the mistakes from ``find_mistakes``.
+
+        Returns:
+            The complete new list of lessons, in order.
+
+        Raises:
+            ValueError: If no hand has a mistake, or both replies are refused.
+        """
+        prompt = mistakes_review_prompt(reviews, self.lessons)
+        return self._ask_list(prompt, MISTAKES_REVIEW_RULES, "lessons", parse_lessons)
 
     def find_mistakes(self, state: HandState) -> list[Mistake]:
         """Ask the model which card choices of one finished hand were wrong, twice at most.

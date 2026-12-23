@@ -39,17 +39,21 @@ from trionfo.llm import (
     MAX_LESSONS,
     MAX_MISTAKES,
     MISTAKE_RULES,
+    MISTAKES_REVIEW_RULES,
     REVIEW_RULES,
     RULES,
     SEAT_NAMES,
     TABLE_SEATS,
     TABLE_TEAMS,
     LLMAgent,
+    Mistake,
     cancel_prompt,
     choice_name,
     facts_text,
     finished_hand_text,
     hand_text,
+    mistake_text,
+    mistakes_review_prompt,
     move_prompt,
     observation_text,
     parse_cancel,
@@ -682,6 +686,41 @@ def test_parse_mistakes_refuses_what_did_not_happen():
     ]:
         with pytest.raises(ValueError, match=reason):
             parse_mistakes(wrong, state)
+
+
+@pytest.mark.parametrize("seed", range(10))
+def test_mistake_text_shows_only_what_was_on_the_table(seed):
+    state = finished_hand(seed)
+    for turn in play_states(seed):
+        seat, trick = to_move(turn), len(turn.past_tricks) + 1
+        text = mistake_text(state, Mistake(trick, seat, 0, 1, "Because."))
+        table = text.split("You played")[0]
+        assert mentioned_cards(table) == list(turn.trick)
+        assert ("You led." in table) == (turn.trick == ())
+        for k, name in enumerate(re.findall(rf"({'|'.join(SEAT_NAMES)}): ", table)):
+            assert (seat + SEAT_NAMES.index(name)) % 4 == (turn.leader + k) % 4
+        assert text.endswith("You played 4 di denari, better 5 di denari. Because.")
+
+
+def test_lessons_from_mistakes_read_every_mistake_and_skip_clean_hands():
+    a, b = Mistake(1, 0, 0, 1, "Because."), Mistake(2, 3, 5, 6, "For this.")
+    states = [finished_hand(seed) for seed in range(3)]
+    reviews = [(states[0], [a]), (states[1], []), (states[2], [b, a])]
+    client = FakeClient(["1. If A, do B."])
+    agent = LLMAgent(None, client, "m", "low", np.random.default_rng(0), lessons=["old lesson"])
+    assert agent.write_lessons_from_mistakes(reviews) == ["If A, do B."]
+    [request] = client.requests
+    assert request["instructions"] == MISTAKES_REVIEW_RULES
+    text = request["input"][0]["content"]
+    assert text == mistakes_review_prompt(reviews, ["old lesson"])
+    assert "1. old lesson" in text and "Hand 2" not in text
+    assert [line[2:] for line in text.splitlines() if line.startswith("- ")] == [
+        mistake_text(states[0], a),
+        mistake_text(states[2], b),
+        mistake_text(states[2], a),
+    ]
+    with pytest.raises(ValueError):
+        mistakes_review_prompt([(states[1], [])])
 
 
 def test_find_mistakes_sends_one_hand_and_asks_again_after_a_refusal():
