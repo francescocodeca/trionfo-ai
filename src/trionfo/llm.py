@@ -3,6 +3,7 @@
 import re
 import time
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
@@ -26,6 +27,9 @@ from trionfo.game import (
     HandState,
     Observation,
     hand_points,
+    legal_plays,
+    play,
+    to_move,
 )
 from trionfo.knowledge import (
     current_winner,
@@ -329,6 +333,140 @@ def parse_lessons(reply: str) -> list[str]:
     return lessons
 
 
+MAX_MISTAKES = 3
+
+MISTAKE_RULES = (
+    _INTRO_AND_CARDS
+    + _TRUMP
+    + _PLAY_AND_POINTS
+    + f"""\
+Reviewing one finished hand
+- You are not playing now. You will read one finished hand with all the cards face up. You played
+  all four seats, and at each turn you saw only that seat's cards and the cards already played.
+- Go through the hand trick by trick and find the card choices that were mistakes: another legal
+  card was better given what that seat could know at that moment. A choice that was reasonable but
+  went badly because of the hidden cards is not a mistake.
+- Write the {MAX_MISTAKES} mistakes that mattered most, or fewer if there are fewer, one per line:
+Trick 0 | Seat | played CARD | better CARD | reason
+- The reason is one sentence of at most {MAX_LESSON_WORDS} words: what the seat knew, and why the
+  other card was better.
+
+Reply with these lines only, or with the single word none if you find no mistake.
+"""
+)
+
+# Models often leave out the words played and better, which the order of the columns implies.
+MISTAKE_PATTERN = re.compile(
+    rf"Trick (\d+) \| ({'|'.join(TABLE_SEATS)}) \| "
+    r"(?:played )?([^|]+) \| (?:better )?([^|]+) \| (\S.*)",
+    re.IGNORECASE,
+)
+
+
+@dataclass(frozen=True)
+class Mistake:
+    """A card choice of a finished hand that the model judges wrong.
+
+    Attributes:
+        trick: Number of the trick, from 1 to 10.
+        seat: Seat that played, 0..3.
+        played: The card it played.
+        better: The legal card it should have played.
+        reason: Why, in the model's words.
+    """
+
+    trick: int
+    seat: int
+    played: int
+    better: int
+    reason: str
+
+
+def states_to_move(state: HandState) -> list[HandState]:
+    """Replay a finished hand and return the state before each of its 40 cards.
+
+    Args:
+        state: State at the end of the hand, with all ten tricks played.
+
+    Returns:
+        The states in play order; the seat to move in each is ``to_move``.
+    """
+    hands: list[list[int]] = [[] for _ in range(NUM_PLAYERS)]
+    cards = []
+    for leader, trick in state.past_tricks:
+        for k, card in enumerate(trick):
+            hands[(leader + k) % NUM_PLAYERS].append(card)
+            cards.append(card)
+    current = HandState(
+        hands=tuple(tuple(sorted(hand)) for hand in hands),
+        chooser=state.chooser,
+        trump=state.trump,
+        cricca=state.cricca,
+        leader=state.chooser,
+        trick=(),
+        past_tricks=(),
+        cancelled=False,
+    )
+    states = []
+    for card in cards:
+        states.append(current)
+        current = play(current, card)
+    return states
+
+
+def parse_mistakes(reply: str, state: HandState) -> list[Mistake]:
+    """Read the mistakes in a model's reply and check them against the hand.
+
+    Args:
+        reply: Text returned by the model for MISTAKE_RULES and the text of the hand.
+        state: The finished hand it read.
+
+    Returns:
+        The mistakes in the order written; empty if the reply is "none".
+
+    Raises:
+        ValueError: If a line has the wrong form or a reason longer than MAX_LESSON_WORDS words,
+            if there are more than MAX_MISTAKES, or if the seat did not play that card in that
+            trick or could not legally play the other one. The message says what is wrong.
+    """
+    lines = [line.strip() for line in reply.splitlines() if line.strip()]
+    if [line.lower().rstrip(".") for line in lines] == ["none"]:
+        return []
+    if not 1 <= len(lines) <= MAX_MISTAKES:
+        raise ValueError(f"write at most {MAX_MISTAKES} lines, or none; got {len(lines)}")
+    turns = {(len(s.past_tricks) + 1, to_move(s)): s for s in states_to_move(state)}
+    mistakes = []
+    for number, line in enumerate(lines, start=1):
+        match = MISTAKE_PATTERN.fullmatch(line)
+        if match is None:
+            raise ValueError(
+                f"line {number} must be: Trick 0 | Seat | played CARD | better CARD | reason"
+            )
+        trick, seat = int(match.group(1)), TABLE_SEATS.index(match.group(2).capitalize())
+        if (trick, seat) not in turns:
+            raise ValueError(f"line {number}: there is no trick {trick}")
+        turn = turns[trick, seat]
+        leader, cards = state.past_tricks[trick - 1]
+        played = cards[(seat - leader) % NUM_PLAYERS]
+        if CARD_BY_NAME.get(match.group(3).lower()) != played:
+            raise ValueError(
+                f"line {number}: in trick {trick} {TABLE_SEATS[seat]} played {card_name(played)}"
+            )
+        others = [card for card in legal_plays(turn) if card != played]
+        better = CARD_BY_NAME.get(match.group(4).lower())
+        if better not in others:
+            names = ", ".join(card_name(card) for card in others) or "none"
+            raise ValueError(
+                f"line {number}: the other legal cards of {TABLE_SEATS[seat]} in trick {trick} "
+                f"were: {names}"
+            )
+        reason = match.group(5)
+        if len(reason.split()) > MAX_LESSON_WORDS:
+            raise ValueError(f"line {number}: the reason has more than {MAX_LESSON_WORDS} words")
+        mistakes.append(Mistake(trick, seat, played, better, reason))
+    return mistakes
+
+
 def play_rules(lessons: Sequence[str] = ()) -> str:
     """Build the instructions sent with every card to play: the rules, then the lessons.
 
@@ -572,11 +710,11 @@ class LLMAgent:
         min_interval: Least number of seconds between the starts of two calls, to stay within
             the provider's limit of requests per minute.
         lessons: Lessons added to the rules when playing a card, not when choosing trump.
-        calls: One record per model call: decision number, kind ("card", "trump", "cancel" or
-            "lessons"), attempt, messages, reply, option read (None if not a single legal one;
-            missing for lessons), card named for a card call (even if illegal), tokens, seconds
-            and the provider's x-ratelimit headers (requests and tokens left in the current
-            window).
+        calls: One record per model call: decision number, kind ("card", "trump", "cancel",
+            "lessons" or "mistakes"), attempt, messages, reply, option read (None if not a single
+            legal one; missing for lessons and mistakes), card named for a card call (even if
+            illegal), tokens, seconds and the provider's x-ratelimit headers (requests and
+            tokens left in the current window).
         fallbacks: Number of decisions taken at random after two failed replies.
     """
 
@@ -696,16 +834,55 @@ class LLMAgent:
         Raises:
             ValueError: If both replies are refused by ``parse_lessons``.
         """
-        messages = [{"role": "user", "content": review_prompt(states, self.lessons)}]
-        reply = self._call(messages, REVIEW_RULES, "lessons", 1)
+        prompt = review_prompt(states, self.lessons)
+        return self._ask_list(prompt, REVIEW_RULES, "lessons", parse_lessons)
+
+    def find_mistakes(self, state: HandState) -> list[Mistake]:
+        """Ask the model which card choices of one finished hand were wrong, twice at most.
+
+        Args:
+            state: State at the end of the hand, with all ten tricks played.
+
+        Returns:
+            The mistakes, each checked against the hand; empty if the model finds none.
+
+        Raises:
+            ValueError: If both replies are refused by ``parse_mistakes``.
+        """
+        return self._ask_list(
+            finished_hand_text(state),
+            MISTAKE_RULES,
+            "mistakes",
+            lambda reply: parse_mistakes(reply, state),
+        )
+
+    def _ask_list(
+        self, prompt: str, instructions: str, kind: str, parse: Callable[[str], list[Any]]
+    ) -> list[Any]:
+        """Ask the model for a list, once more with the reason if the first reply is refused.
+
+        Args:
+            prompt: The request.
+            instructions: The rules sent with it.
+            kind: "lessons" or "mistakes", for the log.
+            parse: Function reading the reply, which raises ValueError to refuse it.
+
+        Returns:
+            What ``parse`` returns.
+
+        Raises:
+            ValueError: If the second reply is refused too.
+        """
+        messages = [{"role": "user", "content": prompt}]
+        reply = self._call(messages, instructions, kind, 1)
         try:
-            return parse_lessons(reply)
+            return parse(reply)
         except ValueError as error:
             messages += [
                 {"role": "assistant", "content": reply},
                 {"role": "user", "content": f"Not valid: {error}. Send the complete list again."},
             ]
-        return parse_lessons(self._call(messages, REVIEW_RULES, "lessons", 2))
+        return parse(self._call(messages, instructions, kind, 2))
 
     def _decide(
         self,
@@ -752,7 +929,7 @@ class LLMAgent:
         Args:
             messages: The conversation of this decision so far.
             instructions: The rules sent with the question.
-            kind: "card", "trump", "cancel" or "lessons", for the log.
+            kind: "card", "trump", "cancel", "lessons" or "mistakes", for the log.
             attempt: 1 for the first request of the decision, 2 for the retry.
 
         Returns:

@@ -37,6 +37,8 @@ from trionfo.llm import (
     CHOICE_RULES,
     MAX_LESSON_WORDS,
     MAX_LESSONS,
+    MAX_MISTAKES,
+    MISTAKE_RULES,
     REVIEW_RULES,
     RULES,
     SEAT_NAMES,
@@ -54,9 +56,11 @@ from trionfo.llm import (
     parse_card,
     parse_choice,
     parse_lessons,
+    parse_mistakes,
     play_rules,
     points_text,
     review_prompt,
+    states_to_move,
     trump_prompt,
 )
 from trionfo.play import play_hand
@@ -613,6 +617,60 @@ def test_write_lessons_asks_again_with_the_reason_of_the_refusal():
     assert "line 1 must be a lesson" in second["input"][-1]["content"]
     assert [call["kind"] for call in agent.calls] == ["lessons"] * 2
     assert agent.lessons == ("old lesson",)
+
+
+@pytest.mark.parametrize("seed", range(30))
+def test_states_to_move_replays_the_hand_as_it_was_played(seed):
+    assert states_to_move(finished_hand(seed)) == play_states(seed)
+
+
+def mistake_line(turn, better=None, name=None):
+    seat = to_move(turn)
+    leader, cards = finished_hand(0).past_tricks[len(turn.past_tricks)]
+    played = cards[(seat - leader) % NUM_PLAYERS]
+    others = [c for c in legal_plays(turn) if c != played]
+    better = others[0] if better is None else better
+    line = f"Trick {len(turn.past_tricks) + 1} | {TABLE_SEATS[seat]} | played "
+    line += f"{name or card_name(played)} | better {card_name(better)} | It was cheaper."
+    return line, (len(turn.past_tricks) + 1, seat, played, better, "It was cheaper.")
+
+
+def test_parse_mistakes_reads_true_and_legal_choices():
+    state = finished_hand(0)
+    turns = [t for t in play_states(0) if len(legal_plays(t)) > 1][:MAX_MISTAKES]
+    lines, expected = zip(*(mistake_line(t) for t in turns), strict=True)
+    found = parse_mistakes("\n".join(lines), state)
+    assert [(m.trick, m.seat, m.played, m.better, m.reason) for m in found] == list(expected)
+    without_words = [line.replace("played ", "").replace("better ", "") for line in lines]
+    assert parse_mistakes("\n".join(without_words), state) == found
+    assert parse_mistakes("None.", state) == []
+
+
+def test_parse_mistakes_refuses_what_did_not_happen():
+    state = finished_hand(0)
+    turn = next(t for t in play_states(0) if len(legal_plays(t)) > 1)
+    line, (_, seat, played, better, _) = mistake_line(turn)
+    not_held = next(c for c in range(40) if c not in turn.hands[seat])
+    for wrong, reason in [
+        ("no list", "line 1 must be"),
+        ("\n".join([line] * (MAX_MISTAKES + 1)), "at most"),
+        (line.replace("Trick 1 ", "Trick 11 "), "no trick 11"),
+        (mistake_line(turn, name=card_name(better))[0], f"played {card_name(played)}"),
+        (mistake_line(turn, better=not_held)[0], "other legal cards"),
+        (mistake_line(turn, better=played)[0], "other legal cards"),
+        (line + " word" * MAX_LESSON_WORDS, "more than"),
+    ]:
+        with pytest.raises(ValueError, match=reason):
+            parse_mistakes(wrong, state)
+
+
+def test_find_mistakes_sends_one_hand_and_asks_again_after_a_refusal():
+    client = FakeClient(["no list", "none"])
+    agent = llm_agent(client)
+    assert agent.find_mistakes(finished_hand(0)) == []
+    assert client.requests[0]["instructions"] == MISTAKE_RULES
+    assert client.requests[0]["input"][0]["content"] == finished_hand_text(finished_hand(0))
+    assert "line 1 must be" in client.requests[1]["input"][-1]["content"]
 
 
 def test_write_lessons_fails_after_two_refused_replies():
