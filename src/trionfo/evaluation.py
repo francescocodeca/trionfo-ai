@@ -2,7 +2,7 @@
 
 import time
 from collections.abc import Callable, Sequence
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import Future, ThreadPoolExecutor, as_completed
 
 import numpy as np
 
@@ -124,6 +124,7 @@ def parallel_duplicate_differences(
     seed: int,
     n_workers: int = 16,
     progress: int = 0,
+    on_done: Callable[[int, float, str | None], None] | None = None,
 ) -> tuple[np.ndarray, dict[int, str]]:
     """Play duplicate deals on parallel threads and return the differences in the given order.
 
@@ -133,12 +134,18 @@ def parallel_duplicate_differences(
     from ``make_teams``, so no agent is shared between threads. Threads help when the agents wait
     on the network (an LLM); for agents that only compute they bring nothing.
 
+    If the run is interrupted (Ctrl-C), the deals not yet started are dropped, those in progress
+    are finished and reported to ``on_done``, and the interruption is raised again.
+
     Args:
         make_teams: Function of the deal id returning new (team A, team B) agents for that deal.
         deal_ids: Ids of the deals to play, such as range(200).
         seed: Seed shared by all the deals.
         n_workers: Number of threads.
         progress: Print a line every this many finished deals; 0 prints nothing.
+        on_done: Called as soon as each deal finishes with its id, its difference (NaN if it
+            failed) and its error (None if it was played), for example to save it. Always called
+            from the calling thread, one deal at a time, so it needs no lock.
 
     Returns:
         Array aligned with ``deal_ids``: for each deal, team A's points minus team B's points,
@@ -153,21 +160,39 @@ def parallel_duplicate_differences(
         team_a, team_b = make_teams(i)
         return duplicate_deal(hands, i % NUM_PLAYERS, team_a, team_b)
 
+    futures: dict[Future[float], int] = {}
+    reported: set[int] = set()
+
+    def report(future: Future[float]) -> None:
+        k = futures[future]
+        try:
+            diffs[k] = future.result()
+        except Exception as exc:  # one failed deal must not stop the others
+            errors[deal_ids[k]] = repr(exc)
+        if on_done is not None:
+            on_done(deal_ids[k], float(diffs[k]), errors.get(deal_ids[k]))
+        reported.add(k)
+
     start = time.perf_counter()
     with ThreadPoolExecutor(max_workers=n_workers) as pool:
-        futures = {pool.submit(play, i): k for k, i in enumerate(deal_ids)}
-        for done, future in enumerate(as_completed(futures), start=1):
-            k = futures[future]
-            try:
-                diffs[k] = future.result()
-            except Exception as exc:  # one failed deal must not stop the others
-                errors[deal_ids[k]] = repr(exc)
-            if progress and done % progress == 0:
-                elapsed = time.perf_counter() - start
-                print(
-                    f"{done}/{len(deal_ids)} deals, {len(errors)} failed, {elapsed:.0f} s",
-                    flush=True,
-                )
+        futures.update({pool.submit(play, i): k for k, i in enumerate(deal_ids)})
+        try:
+            for done, future in enumerate(as_completed(futures), start=1):
+                report(future)
+                if progress and done % progress == 0:
+                    elapsed = time.perf_counter() - start
+                    print(
+                        f"{done}/{len(deal_ids)} deals, {len(errors)} failed, {elapsed:.0f} s",
+                        flush=True,
+                    )
+        except BaseException:  # KeyboardInterrupt is not an Exception
+            # cancel() drops a deal still in the queue and returns False for a started one.
+            started = [f for f, k in futures.items() if k not in reported and not f.cancel()]
+            if progress:
+                print(f"stopping: waiting for {len(started)} deals in progress", flush=True)
+            for future in as_completed(started):
+                report(future)
+            raise
     return diffs, errors
 
 

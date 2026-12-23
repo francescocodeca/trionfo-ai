@@ -3,8 +3,9 @@
 Both teams cancel with the trump head, and the model's team also chooses trump with it, so the
 teams differ only in the card play. Against the heuristic opponent, that team chooses trump with
 the fixed rule, which the head matches in nearly every hand (+0.004 ± 0.014 points, session 26).
-The deals are played on parallel threads, each with new agents and its own OpenAI client; the
-log of every model call is saved with the differences. Needs the ``llm`` extra and
+The deals are played on parallel threads, each with new agents and its own OpenAI client. Each
+deal is saved as soon as it finishes, with the log of its model calls, as one line of a .jsonl
+file; the whole run is saved at the end as one .json file. Needs the ``llm`` extra and
 OPENAI_API_KEY.
 
 Usage:
@@ -90,6 +91,11 @@ def main() -> None:
     name = f"deals_{args.deals}" if args.ids is None else f"ids_{deal_ids[0]}-{deal_ids[-1]}"
     if args.opponent == "heuristic":
         name = f"heuristic_{name}"
+    args.out.mkdir(parents=True, exist_ok=True)
+    path, deals_path = args.out / f"{name}.json", args.out / f"{name}.jsonl"
+    for old in (path, deals_path):
+        if old.exists():
+            parser.error(f"{old} already exists: move it or choose another --out")
 
     card, head = load(CARD_NET, PAIR_SIZE, CARD_WIDTH), load(HEAD, TRUMP_CHOICE_SIZE, HEAD_WIDTH)
     llm_agents: dict[int, LLMAgent] = {}
@@ -115,9 +121,26 @@ def main() -> None:
         )
         return (llm, llm), (opponent, opponent)
 
+    def save_deal(i: int, diff: float, error: str | None) -> None:
+        llm = llm_agents.get(i)  # missing if the agents could not be built
+        line = {
+            "deal_id": i,
+            "difference": diff if error is None else None,
+            "error": error,
+            "fallbacks": llm.fallbacks if llm else 0,
+            "calls": llm.calls if llm else [],
+        }
+        with deals_path.open("a") as file:
+            file.write(json.dumps(line) + "\n")
+
     start = time.perf_counter()
     diffs, errors = parallel_duplicate_differences(
-        make_teams, deal_ids, DEAL_SEED, args.workers, progress=max(1, len(deal_ids) // 20)
+        make_teams,
+        deal_ids,
+        DEAL_SEED,
+        args.workers,
+        progress=max(1, len(deal_ids) // 20),
+        on_done=save_deal,
     )
     seconds = time.perf_counter() - start
 
@@ -135,7 +158,6 @@ def main() -> None:
     )
     print(f"median call {np.median([call['seconds'] for call in calls]):.1f} s")
 
-    args.out.mkdir(parents=True, exist_ok=True)
     record = {
         "model": MODEL,
         "effort": EFFORT,
@@ -152,7 +174,6 @@ def main() -> None:
         "fallbacks": {str(i): agent.fallbacks for i, agent in llm_agents.items()},
         "calls": {str(i): agent.calls for i, agent in llm_agents.items()},
     }
-    path = args.out / f"{name}.json"
     path.write_text(json.dumps(record, indent=1))
     print(f"saved {path}")
 

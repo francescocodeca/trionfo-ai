@@ -1,5 +1,8 @@
 """Tests for the evaluation of agents against each other."""
 
+import threading
+import time
+
 import numpy as np
 import pytest
 
@@ -185,6 +188,56 @@ def test_parallel_duplicate_differences_print_progress_only_when_asked(capsys):
     parallel_duplicate_differences(random_teams, range(10), seed=3, n_workers=4, progress=5)
     lines = capsys.readouterr().out.splitlines()
     assert [line.split(",")[0] for line in lines] == ["5/10 deals", "10/10 deals"]
+
+
+def test_parallel_duplicate_differences_report_every_deal_with_its_result():
+    reported = {}
+    diffs, errors = parallel_duplicate_differences(
+        teams_failing_on_tens,
+        range(40),
+        seed=3,
+        n_workers=4,
+        on_done=lambda i, diff, error: reported.update({i: (diff, error)}),
+    )
+    assert sorted(reported) == list(range(40))
+    assert np.array_equal([reported[i][0] for i in range(40)], diffs, equal_nan=True)
+    assert {i: error for i, (_, error) in reported.items() if error is not None} == errors
+
+
+def test_parallel_duplicate_differences_report_a_deal_while_others_are_still_playing():
+    first_reported = threading.Event()
+
+    def teams(i):
+        if i == 1 and not first_reported.wait(timeout=10):
+            raise RuntimeError("deal 0 was not reported in time")
+        return random_teams(i)
+
+    _, errors = parallel_duplicate_differences(
+        teams, [0, 1], seed=3, n_workers=2, on_done=lambda i, diff, error: first_reported.set()
+    )
+    assert errors == {}
+
+
+def test_parallel_duplicate_differences_interrupted_report_the_started_deals_only():
+    started, reported, interrupted = [], [], []
+
+    def slow_teams(i):
+        started.append(i)
+        time.sleep(0.05)
+        return random_teams(i)
+
+    def interrupt_once(i, diff, error):
+        if not interrupted:
+            interrupted.append(i)
+            raise KeyboardInterrupt
+        reported.append(i)
+
+    with pytest.raises(KeyboardInterrupt):
+        parallel_duplicate_differences(
+            slow_teams, range(40), seed=3, n_workers=2, on_done=interrupt_once
+        )
+    assert len(started) < 40
+    assert sorted(reported) == sorted(started)
 
 
 def test_mean_confidence_interval_known_values():
