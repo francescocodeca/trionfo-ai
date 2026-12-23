@@ -50,9 +50,10 @@ def main() -> None:
     """Review the hands not reviewed yet, saving and printing each one as it arrives."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--hands", type=Path, required=True, help=".jsonl file of llm_learn.py")
+    parser.add_argument("--out", type=Path, help=".jsonl file; by default next to the hands")
     parser.add_argument("--workers", type=int, default=16, help="parallel threads")
     args = parser.parse_args()
-    path = args.hands.with_name(f"{args.hands.stem}_mistakes.jsonl")
+    path = args.out or args.hands.with_name(f"{args.hands.stem}_mistakes.jsonl")
     rows = [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
     done = {row["hand_id"] for row in rows if row["error"] is None}
     played, _ = read_hands(args.hands)

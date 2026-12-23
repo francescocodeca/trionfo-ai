@@ -474,6 +474,26 @@ def test_finished_hand_text_points_match_the_engine(seed):
     assert ("cricca included" in text) == state.cricca
 
 
+@pytest.mark.parametrize("seed", range(30))
+def test_finished_hand_text_with_choices_lists_the_other_legal_cards(seed):
+    state = finished_hand(seed)
+    text = finished_hand_text(state, choices=True)
+    lines = re.findall(
+        r"^- (\w+): (.*?)(\*?) \((could play: .*|no other legal card)\)$", text, re.M
+    )
+    assert len(lines) == 40
+    cards = [c for _, trick in state.past_tricks for c in trick]
+    for turn, played, (name, card_text, _, others) in zip(
+        play_states(seed), cards, lines, strict=True
+    ):
+        assert name == TABLE_SEATS[to_move(turn)]
+        assert mentioned_cards(card_text) == [played]
+        assert sorted([played, *mentioned_cards(others)]) == sorted(legal_plays(turn))
+    assert sum(star == "*" for _, _, star, _ in lines) == 10
+    short = finished_hand_text(state)
+    assert re.findall(r"-> (.*)$", text, re.M) == re.findall(r"-> (.*)$", short, re.M)
+
+
 def test_finished_hand_text_refuses_hands_not_played_to_the_end():
     with pytest.raises(ValueError):
         finished_hand_text(play_states(0)[-1])
@@ -669,7 +689,8 @@ def test_find_mistakes_sends_one_hand_and_asks_again_after_a_refusal():
     agent = llm_agent(client)
     assert agent.find_mistakes(finished_hand(0)) == []
     assert client.requests[0]["instructions"] == MISTAKE_RULES
-    assert client.requests[0]["input"][0]["content"] == finished_hand_text(finished_hand(0))
+    text = finished_hand_text(finished_hand(0), choices=True)
+    assert client.requests[0]["input"][0]["content"] == text
     assert "line 1 must be" in client.requests[1]["input"][-1]["content"]
 
 

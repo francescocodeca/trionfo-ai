@@ -170,7 +170,7 @@ def points_text(thirds: int) -> str:
     return fraction if whole == 0 else f"{whole} {fraction}"
 
 
-def finished_hand_text(state: HandState) -> str:
+def finished_hand_text(state: HandState, choices: bool = False) -> str:
     """Describe a finished hand with all the cards face up, for a model reviewing it.
 
     Shows every player's cards, so it is only for hands already over: a player still in the hand
@@ -179,6 +179,8 @@ def finished_hand_text(state: HandState) -> str:
 
     Args:
         state: State at the end of the hand, with all ten tricks played.
+        choices: Whether to write each card on its own line, with the other cards that seat could
+            legally play, instead of a trick per line.
 
     Returns:
         Lines with trump and chooser, the four starting hands, the ten tricks with the winner
@@ -202,17 +204,27 @@ def finished_hand_text(state: HandState) -> str:
     for name, hand in zip(TABLE_SEATS, hands, strict=True):
         lines.append(f"- {name}: " + ", ".join(card_name(c) for c in sorted(hand, reverse=True)))
     lines += ["", "Tricks (in play order, winner marked with *):"]
+    turns = states_to_move(state) if choices else []
     for number, (leader, cards) in enumerate(state.past_tricks, start=1):
         winner = (leader + trick_winner(list(cards), state.trump)) % NUM_PLAYERS
         thirds = sum(CARD_POINTS[strength(c)] for c in cards)
         last = number == len(state.past_tricks)
         if last:
             thirds += LAST_TRICK_THIRDS
-        lines.append(
-            f"{number}. {_plays_text(leader, cards, state.trump, TABLE_SEATS)} -> "
-            f"{TABLE_TEAMS[winner % 2]} +{points_text(thirds)}"
-            + (" (last trick included)" if last else "")
-        )
+        gain = f"{TABLE_TEAMS[winner % 2]} +{points_text(thirds)}"
+        gain += " (last trick included)" if last else ""
+        if not choices:
+            plays = _plays_text(leader, cards, state.trump, TABLE_SEATS)
+            lines.append(f"{number}. {plays} -> {gain}")
+            continue
+        lines.append(f"Trick {number} -> {gain}")
+        for turn, card in zip(turns[4 * number - 4 : 4 * number], cards, strict=True):
+            seat = to_move(turn)
+            others = ", ".join(card_name(c) for c in legal_plays(turn) if c != card)
+            lines.append(
+                f"- {TABLE_SEATS[seat]}: {card_name(card)}{'*' if seat == winner else ''} "
+                + (f"(could play: {others})" if others else "(no other legal card)")
+            )
     points = hand_points(state)
     result = ", ".join(f"{t} {p}" for t, p in zip(TABLE_TEAMS, points, strict=True))
     bonus = ", cricca included" if state.cricca else ""
@@ -335,6 +347,8 @@ def parse_lessons(reply: str) -> list[str]:
 
 MAX_MISTAKES = 3
 
+MISTAKE_FORM = "Trick NUMBER | Seat | CARD PLAYED | BETTER CARD | reason"
+
 MISTAKE_RULES = (
     _INTRO_AND_CARDS
     + _TRUMP
@@ -347,7 +361,9 @@ Reviewing one finished hand
   card was better given what that seat could know at that moment. A choice that was reasonable but
   went badly because of the hidden cards is not a mistake.
 - Write the {MAX_MISTAKES} mistakes that mattered most, or fewer if there are fewer, one per line:
-Trick 0 | Seat | played CARD | better CARD | reason
+{MISTAKE_FORM}
+- Next to each card you find the other legal cards: the better card must be one of them, and a
+  play with no other legal card cannot be a mistake.
 - The reason is one sentence of at most {MAX_LESSON_WORDS} words: what the seat knew, and why the
   other card was better.
 
@@ -355,7 +371,7 @@ Reply with these lines only, or with the single word none if you find no mistake
 """
 )
 
-# Models often leave out the words played and better, which the order of the columns implies.
+# The words played and better may be there or not: the order of the columns implies them.
 MISTAKE_PATTERN = re.compile(
     rf"Trick (\d+) \| ({'|'.join(TABLE_SEATS)}) \| "
     r"(?:played )?([^|]+) \| (?:better )?([^|]+) \| (\S.*)",
@@ -439,9 +455,7 @@ def parse_mistakes(reply: str, state: HandState) -> list[Mistake]:
     for number, line in enumerate(lines, start=1):
         match = MISTAKE_PATTERN.fullmatch(line)
         if match is None:
-            raise ValueError(
-                f"line {number} must be: Trick 0 | Seat | played CARD | better CARD | reason"
-            )
+            raise ValueError(f"line {number} must be: {MISTAKE_FORM}")
         trick, seat = int(match.group(1)), TABLE_SEATS.index(match.group(2).capitalize())
         if (trick, seat) not in turns:
             raise ValueError(f"line {number}: there is no trick {trick}")
@@ -850,7 +864,7 @@ class LLMAgent:
             ValueError: If both replies are refused by ``parse_mistakes``.
         """
         return self._ask_list(
-            finished_hand_text(state),
+            finished_hand_text(state, choices=True),
             MISTAKE_RULES,
             "mistakes",
             lambda reply: parse_mistakes(reply, state),
