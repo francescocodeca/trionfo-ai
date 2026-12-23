@@ -485,10 +485,12 @@ def test_review_prompt_lists_the_lessons_and_every_hand_in_order():
     assert [block.strip() for block in blocks] == [finished_hand_text(s) for s in states]
 
 
-def test_review_prompt_without_lessons_says_so_and_needs_a_hand():
+def test_review_prompt_says_when_there_are_no_lessons_or_no_hands():
     assert review_prompt([finished_hand(0)]).startswith("Your current lessons:\nnone\n\n")
-    with pytest.raises(ValueError):
-        review_prompt([])
+    assert "no hands to read" not in review_prompt([finished_hand(0)])
+    control = review_prompt([])
+    assert "no hands to read" in control
+    assert mentioned_cards(control) == []
 
 
 def test_review_rules_share_the_game_rules_but_not_the_reply_format():

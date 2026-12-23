@@ -270,19 +270,20 @@ def review_prompt(states: Sequence[HandState], lessons: Sequence[str] = ()) -> s
     """Build the request to write lessons from finished hands; the rules go in REVIEW_RULES.
 
     Args:
-        states: Finished hands, none cancelled.
+        states: Finished hands, none cancelled. Without any, the model is asked to write lessons
+            from the rules alone: the control that shows what it knew before reading hands.
         lessons: The lessons written so far, in order; empty the first time.
 
     Returns:
         The current lessons, numbered, followed by the text of each hand.
 
     Raises:
-        ValueError: If there are no hands, or one of them is not over or was cancelled.
+        ValueError: If one of the hands is not over or was cancelled.
     """
-    if not states:
-        raise ValueError("review_prompt needs at least one finished hand")
     lines = [f"{k}. {lesson}" for k, lesson in enumerate(lessons, start=1)] or ["none"]
     parts = ["Your current lessons:\n" + "\n".join(lines)]
+    if not states:
+        parts.append("There are no hands to read: write the lessons from the rules alone.")
     for number, state in enumerate(states, start=1):
         parts.append(f"=== Hand {number} of {len(states)} ===\n{finished_hand_text(state)}")
     return "\n\n".join(parts)
