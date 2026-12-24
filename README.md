@@ -9,7 +9,8 @@ hands of self-play, the agent chooses trump, decides whether to cancel a hand an
 with what it has learned. A team of two agents beats a team of two hand-written heuristic
 players by **+0.68 ± 0.03 points per hand** (95% confidence interval over 10,000 deals in
 duplicate format; 11 points are at stake in each hand). The repository also provides the game
-as a PettingZoo environment.
+as a PettingZoo environment, and tests
+[a language model](#a-language-model-at-the-table) as a player.
 
 ## The game in brief
 
@@ -77,7 +78,7 @@ and what each player is allowed to see.
   observation: suits a player has run out of, cards that are sure to win a trick, and the exact
   range of cards of each suit every other player can hold (with a max-flow min-cut argument).
   The hand-written heuristic opponent is built on these.
-- **Tests.** 2,415 pytest tests: hand-built examples for every rule, and properties checked on
+- **Tests.** Over 3,400 pytest tests: hand-built examples for every rule, and properties checked on
   random deals (every card is played exactly once, a hand without cricca scores 11 points, an
   observation does not change when other players' cards do). Ruff and pytest run on GitHub
   Actions at every push.
@@ -298,6 +299,57 @@ at all (see [Choosing trump and cancelling](#choosing-trump-and-cancelling)).
 - **Less exploration.** Lowering $\varepsilon$ from 0.1 to 0.01 for 25,000 hands was worse by
   −0.17 ± 0.07 against the same training with $\varepsilon = 0.1$.
 
+## A language model at the table
+
+How well does a general language model play Trionfo, and can it improve by writing lessons to
+itself? `llm.py` turns a player's observation into text and asks a model for its move. All the
+numbers here are for one small, cheap model, `gpt-6-luna` by OpenAI, playing with low reasoning
+effort; about 11 USD were spent on all the experiments.
+
+The model gets the rules, what its seat can see and the certain deductions of `knowledge.py`,
+never the other players' cards. An answer that is not a legal move is asked again once, then
+replaced by a random legal one. The model is never trained: the only thing that changes is a
+list of at most 10 lessons added to its prompt.
+
+### Results
+
+Against the heuristic, on the same deals (duplicate format, points per hand):
+
+| The model decides | Lessons in the prompt | Deals | LLM − heuristic |
+|---|---|---:|---:|
+| Cards | none | 200 | −1.76 ± 0.29 |
+| Cards | on the cards, from 20 of its own hands | 200 | −1.57 ± 0.28 |
+| Cards | on the cards, from the rules alone | 200 | −1.32 ± 0.29 |
+| **Everything** | on the cards (rules alone) and on cancelling | 150 | **−1.47 ± 0.33** |
+
+In the first three rows the trump head chooses trump and cancels for the model. In every row it
+also cancels for the heuristic, which chooses trump with the fixed rule. On its own, the model is
+clearly weaker than a few hand-written rules, which the self-play network beats by 0.68 points.
+Taking away the help of the head changed the result by −0.27 ± 0.40 on the same 150 deals: too
+little to measure.
+
+### Does it learn from experience?
+
+Better play after reading its own hands does not show that the hands taught it anything: writing
+down advice may be enough. So lessons are also written without the experience, as a control.
+
+- **Playing the cards.** Lessons written from the rules alone improve on no lessons by
+  +0.44 ± 0.35 points. Those written after reviewing 20 hands do not do better than them.
+- **Cancelling.** Lessons from the results of 150 hands, used on 150 other hands and vice versa,
+  are worth +0.24 ± 0.21 points per hand where cancelling is allowed (corrected for the luck of
+  the deal), which passed the criterion set in advance. Against lessons from the rules alone the
+  gain is +0.10 ± 0.12: that the experience matters is not shown.
+- **Choosing trump.** The model tends to prefer a few high cards to a long suit, and loses
+  0.19 ± 0.04 points per hand to the fixed rule. Lessons written by rereading 300 of its own
+  choices, without results, made it slightly worse (−0.05 ± 0.03): they put its mistake in
+  writing. Before paying for the version with results, a free simulation with the card network
+  showed that 300 hands would make the mistake clearly visible only 40% of the time, against the
+  80% required, so the experiment stopped there.
+
+Lessons in the prompt can help, but none of these experiments shows that the model learned from
+its own hands. They do not rule it out either: the intervals are wide, and more hands or a
+stronger model could give a different answer.
+
 ## PettingZoo environment
 
 The game is also available as a [PettingZoo](https://pettingzoo.farama.org/) environment
@@ -356,6 +408,7 @@ src/trionfo/
     play.py          game loop: plays a hand between four agents, checking every action
     evaluation.py    duplicate-format comparisons and confidence intervals
     env.py           PettingZoo environment
+    llm.py           language model agent: prompts, reading of the answers, lessons
 tests/               one test file per module
 notebooks/           experiments, in order
     01_heuristic_vs_random     reference opponents
@@ -372,12 +425,14 @@ notebooks/           experiments, in order
     12_cancel_redeal           value of playing a cancellable hand, fixed cancel rule
     13_cancel_head             learned cancel decision
     14_complete_agent          complete agent against the heuristic, 10,000 deals
+scripts/             experiments with the language model (`llm_*.py`)
 pyproject.toml       package, optional dependencies, ruff and pytest settings
 environment.yml      conda environment (Python 3.12)
 ```
 
 Trained models (`checkpoints/`) and generated data (`runs/`) are not in the repository; the
-notebooks recreate them.
+notebooks recreate them, except for the data of the language model, which the scripts collect with
+paid API calls.
 
 ## Installation and reproduction
 
@@ -391,7 +446,9 @@ pytest
 ```
 
 `dev` adds pytest, ruff, matplotlib and the notebook kernel; `env` adds PettingZoo. PyTorch runs
-on the CPU, which for networks this small was faster than the Apple GPU.
+on the CPU, which for networks this small was faster than the Apple GPU. The language model needs
+the extra `llm` and an OpenAI key in `OPENAI_API_KEY`; its answers are not reproducible, and each
+script states at the top what it does and how to run it.
 
 Every random choice comes from a seeded numpy generator, passed explicitly to the functions,
 and network weights are initialised after `torch.manual_seed`, so rerunning a notebook gives
@@ -436,6 +493,11 @@ With them, `14_complete_agent` reproduces the results of the complete agent in a
   for Zero-Shot Coordination.* ICML 2020. [arXiv:2003.02979](https://arxiv.org/abs/2003.02979).
   The cross-play check in the results comes from the question this paper raises: whether agents
   trained together rely on conventions that other partners do not share.
+- **Lessons in the prompt.** Y. Xie et al. *MEMO: Memory-Augmented Model Context Optimization for
+  Robust Multi-Turn Multi-Agent LLM Games.* 2026.
+  [arXiv:2603.09022](https://arxiv.org/abs/2603.09022). The idea of a language model that
+  improves at a game by keeping written insights in its prompt, with fixed weights, comes from
+  this work; the experiments here are much smaller and add the controls without experience.
 - **Related work on Italian card games.** Two master's theses at the University of Padova apply
   deep reinforcement learning to Briscola, a two-player Italian trick-taking game:
   A. Singh, *Deep Reinforcement Learning Approaches for the Game of Briscola*
