@@ -232,9 +232,7 @@ def finished_hand_text(state: HandState, choices: bool = False) -> str:
     return "\n".join(lines)
 
 
-CHOICE_RULES = (
-    _INTRO_AND_CARDS
-    + f"""\
+_CHOOSING = f"""\
 Choosing trump
 - You are the chooser of this hand. You have seen your own 10 cards and nothing else.
 - You choose the trump suit, then you lead the first trick.
@@ -245,6 +243,10 @@ Choosing trump
   points to both teams.
 
 """
+
+CHOICE_RULES = (
+    _INTRO_AND_CARDS
+    + _CHOOSING
     + _PLAY_AND_POINTS
     + """\
 You will be asked one question about this hand. Reply exactly as the question asks, and nothing
@@ -282,6 +284,10 @@ line, numbered 1., 2., 3. and so on, and nothing else.
 )
 
 
+# Sent in place of the hands to the control.
+NO_HANDS = "There are no hands to read: write the lessons from the rules alone."
+
+
 def review_prompt(states: Sequence[HandState], lessons: Sequence[str] = ()) -> str:
     """Build the request to write lessons from finished hands; the rules go in REVIEW_RULES.
 
@@ -299,7 +305,7 @@ def review_prompt(states: Sequence[HandState], lessons: Sequence[str] = ()) -> s
     lines = [f"{k}. {lesson}" for k, lesson in enumerate(lessons, start=1)] or ["none"]
     parts = ["Your current lessons:\n" + "\n".join(lines)]
     if not states:
-        parts.append("There are no hands to read: write the lessons from the rules alone.")
+        parts.append(NO_HANDS)
     for number, state in enumerate(states, start=1):
         parts.append(f"=== Hand {number} of {len(states)} ===\n{finished_hand_text(state)}")
     return "\n\n".join(parts)
@@ -649,6 +655,33 @@ def cancel_prompt(hand: Sequence[int]) -> str:
     )
 
 
+# As in REVIEW_RULES, no hint on which hands to cancel: not even on what to look at in the cards.
+CANCEL_REVIEW_RULES = (
+    _INTRO_AND_CARDS
+    + _CHOOSING
+    + _PLAY_AND_POINTS
+    + f"""\
+Learning when to cancel
+- You are not playing now. You will read hands that you, as the chooser, could have cancelled. You
+  were asked whether to cancel, but every hand was then played whatever you answered, with you in
+  all four seats and trump chosen by someone else.
+- For each hand you see the chooser's 10 cards, your answer, the trump played and the result: the
+  points of the chooser's team minus those of the other team, before rounding down.
+- Write lessons to decide, in future hands with different cards, whether to cancel or to play. A
+  hand is worth playing if on average its result would be above 0, the value of cancelling.
+- The result of one hand depends a lot on luck: compare groups of similar hands, not single ones.
+  Your answers may have been wrong: judge them by the results.
+- A lesson must be usable by a chooser who sees only their own 10 cards, before trump is chosen.
+  Do not write about how to choose trump or play the cards, and do not mention single hands.
+- Each lesson is one sentence of at most {MAX_LESSON_WORDS} words that says which hands it is about
+  and whether to cancel or play them.
+
+Reply with at most {MAX_LESSONS} lessons, the most useful first, one per line, numbered 1., 2., 3.
+and so on, and nothing else.
+"""
+)
+
+
 @dataclass(frozen=True)
 class CancellableHand:
     """A hand its chooser could have cancelled, played anyway to see how it went.
@@ -674,16 +707,14 @@ def cancel_experience_text(played: Sequence[CancellableHand]) -> str:
     and only by the model's own answer: any other grouping would be a hint.
 
     Args:
-        played: The hands, at least one.
+        played: The hands. Without any, the model is asked to write lessons from the rules alone:
+            the control that shows what it knew before reading hands.
 
     Returns:
         The average results, then one block per hand.
-
-    Raises:
-        ValueError: If there are no hands.
     """
     if not played:
-        raise ValueError("no hands to describe")
+        return NO_HANDS
     groups = (
         ("all hands", played),
         ("hands you wanted to cancel", [h for h in played if h.would_cancel]),

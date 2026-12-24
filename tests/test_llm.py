@@ -34,6 +34,7 @@ from trionfo.game import (
     to_move,
 )
 from trionfo.llm import (
+    CANCEL_REVIEW_RULES,
     CHOICE_RULES,
     MAX_LESSON_WORDS,
     MAX_LESSONS,
@@ -415,12 +416,21 @@ def test_cancel_experience_text_shows_only_the_choosers_cards_and_the_result():
     assert blocks == [f"{hand_text(h)}\n{end}" for h, end in zip(hands, ends, strict=True)]
 
 
-def test_cancel_experience_text_skips_empty_groups_and_refuses_no_hands():
+def test_cancel_experience_text_skips_empty_groups_and_says_when_there_are_no_hands():
     hand = tuple(deal(np.random.default_rng(0))[0])
     text = cancel_experience_text([CancellableHand(hand, True, 0, 3)])
     assert "wanted to play" not in text
-    with pytest.raises(ValueError):
-        cancel_experience_text([])
+    control = cancel_experience_text([])
+    assert "no hands to read" in control
+    assert mentioned_cards(control) == []
+
+
+def test_cancel_review_rules_share_the_choice_rules_but_not_the_reply_format():
+    shared = CHOICE_RULES[: CHOICE_RULES.index("You will be asked one question")]
+    assert CANCEL_REVIEW_RULES.startswith(shared)
+    assert "one question" not in CANCEL_REVIEW_RULES
+    assert f"at most {MAX_LESSONS} lessons" in CANCEL_REVIEW_RULES
+    assert f"at most {MAX_LESSON_WORDS} words" in CANCEL_REVIEW_RULES
 
 
 @pytest.mark.parametrize(
