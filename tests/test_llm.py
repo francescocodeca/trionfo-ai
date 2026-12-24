@@ -64,9 +64,9 @@ from trionfo.llm import (
     parse_choice,
     parse_lessons,
     parse_mistakes,
-    play_rules,
     points_text,
     review_prompt,
+    rules_with_lessons,
     states_to_move,
     trump_prompt,
 )
@@ -658,7 +658,7 @@ def test_lessons_follow_the_rules_of_every_card_and_nothing_else_changes():
         LLMAgent(HeuristicAgent(), client, "m", "low", rng, lessons=given).play_card(obs, legal)
         requests += client.requests
     without, with_lessons = requests
-    assert without["instructions"] == RULES == play_rules()
+    assert without["instructions"] == RULES == rules_with_lessons(RULES)
     assert with_lessons["instructions"].startswith(RULES)
     assert with_lessons["instructions"].endswith("\n1. If A, do B.\n2. If C, do D.\n")
     assert with_lessons | {"instructions": RULES} == without
@@ -671,6 +671,38 @@ def test_lessons_are_not_sent_with_the_trump_and_cancel_questions():
     agent.choose_trump(state.hands[0], legal_trump_choices(state))
     agent.cancel_hand(state.hands[0])
     assert [request["instructions"] for request in client.requests] == [CHOICE_RULES] * 2
+
+
+def test_cancel_lessons_are_sent_only_when_asking_whether_to_cancel():
+    client = FakeClient()
+    rng = np.random.default_rng(0)
+    agent = LLMAgent(None, client, "m", "low", rng, cancel_lessons=["If A, cancel."])
+    state = new_hand(cancellable_deal(), 0)
+    agent.choose_trump(state.hands[0], legal_trump_choices(state))
+    agent.play_card(*first_move())
+    agent.cancel_hand(state.hands[0])
+    trump, play_card, cancelling = [request["instructions"] for request in client.requests]
+    assert (trump, play_card) == (CHOICE_RULES, RULES)
+    assert cancelling.startswith(CHOICE_RULES)
+    assert cancelling.endswith("\n1. If A, cancel.\n")
+
+
+def test_cancel_lessons_are_refused_when_another_agent_decides():
+    rng = np.random.default_rng(0)
+    with pytest.raises(ValueError):
+        LLMAgent(HeuristicAgent(), None, "m", "low", rng, cancel_lessons=["If A, cancel."])
+
+
+@pytest.mark.parametrize("hands", [0, 1])
+def test_write_cancel_lessons_sends_the_hands_or_the_control(hands):
+    played = [CancellableHand(tuple(cancellable_deal()[0]), True, 0, 3)] * hands
+    client = FakeClient(["1. If A, cancel."])
+    agent = choosing_agent(client)
+    assert agent.write_cancel_lessons(played) == ["If A, cancel."]
+    [request] = client.requests
+    assert request["instructions"] == CANCEL_REVIEW_RULES
+    assert request["input"] == [{"role": "user", "content": cancel_experience_text(played)}]
+    assert agent.cancel_lessons == ()
 
 
 def test_write_lessons_asks_again_with_the_reason_of_the_refusal():

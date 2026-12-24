@@ -566,23 +566,24 @@ def mistakes_review_prompt(
     return "\n\n".join(parts)
 
 
-def play_rules(lessons: Sequence[str] = ()) -> str:
-    """Build the instructions sent with every card to play: the rules, then the lessons.
+def rules_with_lessons(rules: str, lessons: Sequence[str] = ()) -> str:
+    """Build the instructions sent with every question of one kind: the rules, then the lessons.
 
-    The text is the same for every card of a run, and what changes (the hand) goes in the
+    The text is the same for every question of a run, and what changes (the hand) goes in the
     message after it, so the provider can serve the common part from its cache.
 
     Args:
-        lessons: Lessons from ``parse_lessons``, in order; without any the text is RULES.
+        rules: RULES for the cards, CHOICE_RULES for cancelling.
+        lessons: Lessons from ``parse_lessons``, in order.
 
     Returns:
-        RULES, followed by the numbered lessons if there are any.
+        The rules, followed by the numbered lessons if there are any.
     """
     if not lessons:
-        return RULES
+        return rules
     lines = "\n".join(f"{k}. {lesson}" for k, lesson in enumerate(lessons, start=1))
     return (
-        RULES
+        rules
         + "\nLessons you wrote after reviewing hands you played (use them when they apply):\n"
         + lines
         + "\n"
@@ -872,9 +873,10 @@ class LLMAgent:
     """Agent that plays the cards with a language model, and optionally chooses trump with it.
 
     For the cards the model sees RULES, its lessons if any, and ``move_prompt`` of its own
-    observation only; for trump and cancelling, CHOICE_RULES and its own ten cards only. A move
-    with a single legal card is played without calling the model. If a reply is not a single
-    legal option, the model is asked once more; if it fails again, a random legal option is taken.
+    observation only; for trump and cancelling, CHOICE_RULES and its own ten cards only, with its
+    lessons on cancelling, if any, when it is asked whether to cancel. A move with a single legal
+    card is played without calling the model. If a reply is not a single legal option, the model
+    is asked once more; if it fails again, a random legal option is taken.
     Every call is logged in ``calls``.
 
     Attributes:
@@ -889,6 +891,7 @@ class LLMAgent:
         min_interval: Least number of seconds between the starts of two calls, to stay within
             the provider's limit of requests per minute.
         lessons: Lessons added to the rules when playing a card, not when choosing trump.
+        cancel_lessons: Lessons added to the rules only when deciding whether to cancel.
         calls: One record per model call: decision number, kind ("card", "trump", "cancel",
             "lessons" or "mistakes"), attempt, messages, reply, option read (None if not a single
             legal one; missing for lessons and mistakes), card named for a card call (even if
@@ -907,6 +910,7 @@ class LLMAgent:
         facts: bool = True,
         min_interval: float = 0.0,
         lessons: Sequence[str] = (),
+        cancel_lessons: Sequence[str] = (),
     ) -> None:
         """Initialize the agent.
 
@@ -921,7 +925,13 @@ class LLMAgent:
             facts: Whether the prompt includes the certain facts of ``facts_text``.
             min_interval: Least number of seconds between the starts of two calls.
             lessons: Lessons added to the rules when playing a card.
+            cancel_lessons: Lessons added to the rules when deciding whether to cancel.
+
+        Raises:
+            ValueError: If there are lessons on cancelling but ``agent`` decides it.
         """
+        if agent is not None and cancel_lessons:
+            raise ValueError("cancel_lessons would be ignored: the wrapped agent decides")
         self.agent = agent
         self.client = client
         self.model = model
@@ -930,6 +940,7 @@ class LLMAgent:
         self.facts = facts
         self.min_interval = min_interval
         self.lessons = tuple(lessons)
+        self.cancel_lessons = tuple(cancel_lessons)
         self.calls: list[dict[str, Any]] = []
         self.fallbacks = 0
         self._moves = 0
@@ -948,7 +959,12 @@ class LLMAgent:
             return self.agent.cancel_hand(hand)
         retry = "That is not a valid answer. Reply with exactly one word: cancel or play."
         return self._decide(
-            "cancel", CHOICE_RULES, cancel_prompt(hand), parse_cancel, retry, [False, True]
+            "cancel",
+            rules_with_lessons(CHOICE_RULES, self.cancel_lessons),
+            cancel_prompt(hand),
+            parse_cancel,
+            retry,
+            [False, True],
         )
 
     def choose_trump(
@@ -992,7 +1008,7 @@ class LLMAgent:
         retry = f"That is not one of your legal cards. Reply with exactly one of: {names}."
         return self._decide(
             "card",
-            play_rules(self.lessons),
+            rules_with_lessons(RULES, self.lessons),
             move_prompt(obs, legal, self.facts),
             lambda reply: parse_card(reply, legal),
             retry,
@@ -1034,6 +1050,24 @@ class LLMAgent:
         """
         prompt = mistakes_review_prompt(reviews, self.lessons)
         return self._ask_list(prompt, MISTAKES_REVIEW_RULES, "lessons", parse_lessons)
+
+    def write_cancel_lessons(self, played: Sequence[CancellableHand]) -> list[str]:
+        """Ask the model for lessons on when to cancel, twice at most.
+
+        The list is written from nothing: ``cancel_lessons`` is neither shown nor changed.
+
+        Args:
+            played: Hands that could be cancelled, with their results; without any, the lessons
+                come from the rules alone (the control).
+
+        Returns:
+            The lessons, in order.
+
+        Raises:
+            ValueError: If both replies are refused by ``parse_lessons``.
+        """
+        prompt = cancel_experience_text(played)
+        return self._ask_list(prompt, CANCEL_REVIEW_RULES, "lessons", parse_lessons)
 
     def find_mistakes(self, state: HandState) -> list[Mistake]:
         """Ask the model which card choices of one finished hand were wrong, twice at most.
