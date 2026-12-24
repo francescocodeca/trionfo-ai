@@ -640,6 +640,25 @@ def trump_prompt(hand: Sequence[int], legal: Sequence[tuple[int, bool]]) -> str:
     )
 
 
+def two_trumps_prompt(hand: Sequence[int], legal: Sequence[tuple[int, bool]]) -> str:
+    """Build the question on the two best trump choices, to compare them later.
+
+    Args:
+        hand: The chooser's cards.
+        legal: The legal (trump, cricca) pairs, as returned by ``legal_trump_choices``.
+
+    Returns:
+        The text of ``hand_text`` followed by the legal choices and how to reply.
+    """
+    choices = ", ".join(choice_name(choice) for choice in legal)
+    return (
+        hand_text(hand)
+        + f"\n\nWhich two choices of trump are the best? Choices: {choices}.\n"
+        + "Reply with two choices of different suits, the best first, written as in the list and "
+        + "separated by a comma, and nothing else."
+    )
+
+
 def cancel_prompt(hand: Sequence[int]) -> str:
     """Build the question on cancelling a hand; the rules go separately in CHOICE_RULES.
 
@@ -854,6 +873,28 @@ def parse_choice(reply: str, legal: Sequence[tuple[int, bool]]) -> tuple[int, bo
     return choice if choice in legal else None
 
 
+def parse_two_choices(
+    reply: str, legal: Sequence[tuple[int, bool]]
+) -> tuple[tuple[int, bool], tuple[int, bool]] | None:
+    """Read the two trump choices named in a model's reply, in order.
+
+    Args:
+        reply: Text returned by the model for ``two_trumps_prompt``.
+        legal: The legal (trump, cricca) pairs, as returned by ``legal_trump_choices``.
+
+    Returns:
+        The first and second choice, if the reply names exactly two, both legal and of different
+        suits; otherwise None.
+    """
+    named = [
+        (SUIT_NAMES.index(match.group(1).lower()), match.group(2) is not None)
+        for match in CHOICE_PATTERN.finditer(reply)
+    ]
+    if len(named) != 2 or named[0][0] == named[1][0] or not set(named) <= set(legal):
+        return None
+    return named[0], named[1]
+
+
 def parse_cancel(reply: str) -> bool | None:
     """Read a model's answer to the cancel question.
 
@@ -892,9 +933,9 @@ class LLMAgent:
             the provider's limit of requests per minute.
         lessons: Lessons added to the rules when playing a card, not when choosing trump.
         cancel_lessons: Lessons added to the rules only when deciding whether to cancel.
-        calls: One record per model call: decision number, kind ("card", "trump", "cancel",
-            "lessons" or "mistakes"), attempt, messages, reply, option read (None if not a single
-            legal one; missing for lessons and mistakes), card named for a card call (even if
+        calls: One record per model call: decision number, kind ("card", "trump", "two trumps",
+            "cancel", "lessons" or "mistakes"), attempt, messages, reply, option read (None if
+            not legal; missing for lessons and mistakes), card named for a card call (even if
             illegal), tokens, seconds and the provider's x-ratelimit headers (requests and
             tokens left in the current window).
         fallbacks: Number of decisions taken at random after two failed replies.
@@ -990,6 +1031,32 @@ class LLMAgent:
             lambda reply: parse_choice(reply, legal),
             retry,
             legal,
+        )
+
+    def best_two_trumps(
+        self, hand: tuple[int, ...], legal: list[tuple[int, bool]]
+    ) -> tuple[tuple[int, bool], tuple[int, bool]]:
+        """Ask the model for its two best trump choices, whoever chooses trump in the hand.
+
+        Args:
+            hand: Cards held by the chooser.
+            legal: The legal (trump, cricca) pairs, as returned by ``legal_trump_choices``.
+
+        Returns:
+            The first and the second choice, of different suits.
+        """
+        names = ", ".join(choice_name(choice) for choice in legal)
+        retry = (
+            "That is not a valid answer. Reply with exactly two choices of different suits, the "
+            f"best first, separated by a comma: {names}."
+        )
+        return self._decide(
+            "two trumps",
+            CHOICE_RULES,
+            two_trumps_prompt(hand, legal),
+            lambda reply: parse_two_choices(reply, legal),
+            retry,
+            [(a, b) for a in legal for b in legal if a[0] != b[0]],
         )
 
     def play_card(self, obs: Observation, legal: list[int]) -> int:
@@ -1128,7 +1195,7 @@ class LLMAgent:
         """Ask the model for one decision, once more after an invalid reply, then at random.
 
         Args:
-            kind: "card", "trump" or "cancel", for the log.
+            kind: "card", "trump", "two trumps" or "cancel", for the log.
             instructions: The rules sent with the question.
             prompt: The question.
             parse: Function of the reply giving the legal option it names, or None.
@@ -1161,7 +1228,7 @@ class LLMAgent:
         Args:
             messages: The conversation of this decision so far.
             instructions: The rules sent with the question.
-            kind: "card", "trump", "cancel", "lessons" or "mistakes", for the log.
+            kind: What is asked, as listed in ``calls``.
             attempt: 1 for the first request of the decision, 2 for the retry.
 
         Returns:

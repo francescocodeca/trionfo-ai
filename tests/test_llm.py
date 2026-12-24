@@ -64,11 +64,13 @@ from trionfo.llm import (
     parse_choice,
     parse_lessons,
     parse_mistakes,
+    parse_two_choices,
     points_text,
     review_prompt,
     rules_with_lessons,
     states_to_move,
     trump_prompt,
+    two_trumps_prompt,
 )
 from trionfo.play import play_hand
 from trionfo.rules import trick_winner
@@ -466,6 +468,23 @@ def test_parse_card(reply, expected):
 def test_parse_choice(reply, expected):
     legal = [(0, False), (1, False), (2, False), (2, True), (3, False)]
     assert parse_choice(reply, legal) == expected
+
+
+@pytest.mark.parametrize(
+    ("reply", "expected"),
+    [
+        ("spade, coppe", ((2, False), (1, False))),
+        ("Spade with cricca, denari.", ((2, True), (0, False))),
+        ("coppe with cricca, denari", None),  # no cricca in coppe
+        ("spade with cricca, spade", None),  # same suit
+        ("spade", None),
+        ("spade, coppe, denari", None),
+        ("", None),
+    ],
+)
+def test_parse_two_choices(reply, expected):
+    legal = [(0, False), (1, False), (2, False), (2, True), (3, False)]
+    assert parse_two_choices(reply, legal) == expected
 
 
 @pytest.mark.parametrize("seed", range(200))
@@ -896,6 +915,21 @@ def test_the_model_decides_whether_to_cancel(reply, expected):
     assert request["instructions"] == CHOICE_RULES
     assert request["input"] == [{"role": "user", "content": cancel_prompt(hand)}]
     assert (agent.calls[0]["kind"], agent.calls[0]["read"]) == ("cancel", expected)
+
+
+def test_the_model_names_its_two_best_trumps_from_its_own_hand_only():
+    hands = deal(np.random.default_rng(0))
+    legal = legal_trump_choices(new_hand(hands, 0))
+    client = FakeClient(["hearts", f"{choice_name(legal[2])}, {choice_name(legal[0])}"])
+    agent = llm_agent(client)  # asked even when another agent chooses trump
+    assert agent.best_two_trumps(tuple(hands[0]), legal) == (legal[2], legal[0])
+    prompt = {"role": "user", "content": two_trumps_prompt(hands[0], legal)}
+    assert client.requests[0]["input"][0] == prompt
+    assert client.requests[0]["instructions"] == CHOICE_RULES
+    assert [call["kind"] for call in agent.calls] == ["two trumps"] * 2
+    agent = choosing_agent(FakeClient(["hearts", "clubs"]))
+    first, second = agent.best_two_trumps(tuple(hands[0]), legal)
+    assert {first, second} <= set(legal) and first[0] != second[0] and agent.fallbacks == 1
 
 
 def test_an_invalid_trump_reply_is_retried_with_the_choices_then_taken_at_random():
