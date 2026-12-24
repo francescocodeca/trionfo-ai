@@ -776,6 +776,20 @@ def test_write_cancel_lessons_sends_the_hands_or_the_control(hands):
     assert agent.cancel_lessons == ()
 
 
+@pytest.mark.parametrize("margins", [None, (3, -3)])
+def test_write_trump_lessons_sends_the_hands_with_or_without_results(margins):
+    hand = tuple(deal(np.random.default_rng(0))[0])
+    seen = [TwoTrumpsHand(hand, ((0, False), (2, False)), margins)]
+    client = FakeClient(["If A, choose B.", "1. If A, choose B."])
+    agent = choosing_agent(client)
+    assert agent.write_trump_lessons(seen) == ["If A, choose B."]
+    first, second = client.requests
+    assert first["instructions"] == second["instructions"] == TRUMP_REVIEW_RULES
+    assert first["input"][0] == {"role": "user", "content": trump_experience_text(seen)}
+    assert "line 1 must be a lesson" in second["input"][-1]["content"]
+    assert [call["kind"] for call in agent.calls] == ["lessons"] * 2
+
+
 def test_write_lessons_asks_again_with_the_reason_of_the_refusal():
     states = [finished_hand(0), finished_hand(1)]
     client = FakeClient(["If A, do B.", "1. If A, do B."])

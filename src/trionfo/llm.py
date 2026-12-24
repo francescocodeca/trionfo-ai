@@ -1220,6 +1220,23 @@ class LLMAgent:
         prompt = cancel_experience_text(played)
         return self._ask_list(prompt, CANCEL_REVIEW_RULES, "lessons", parse_lessons)
 
+    def write_trump_lessons(self, seen: Sequence[TwoTrumpsHand]) -> list[str]:
+        """Ask the model for lessons on choosing trump, twice at most.
+
+        Args:
+            seen: Hands with the model's two best choices, all with results or all without (the
+                control).
+
+        Returns:
+            The lessons, in order.
+
+        Raises:
+            ValueError: If ``seen`` is refused by ``trump_experience_text``, or both replies by
+                ``parse_lessons``.
+        """
+        prompt = trump_experience_text(seen)
+        return self._ask_list(prompt, TRUMP_REVIEW_RULES, "lessons", parse_lessons)
+
     def find_mistakes(self, state: HandState) -> list[Mistake]:
         """Ask the model which card choices of one finished hand were wrong, twice at most.
 
