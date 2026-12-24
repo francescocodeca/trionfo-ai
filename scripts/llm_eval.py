@@ -3,6 +3,7 @@
 Both teams cancel with the trump head, and the model's team also chooses trump with it, so the
 teams differ only in the card play. Against the heuristic opponent, that team chooses trump with
 the fixed rule, which the head matches in nearly every hand (+0.004 ± 0.014 points, session 26).
+With ``--alone`` the model also cancels and chooses trump by itself; the opponent is the same.
 The deals are played on parallel threads, each with new agents and its own OpenAI client. Each
 deal is saved as soon as it finishes, with the log of its model calls, as one line of a .jsonl
 file; the whole run is saved at the end as one .json file. Needs the ``llm`` extra and
@@ -13,6 +14,8 @@ Usage:
     python scripts/llm_eval.py --ids 175 176 177
     python scripts/llm_eval.py --deals 200 --opponent heuristic
     python scripts/llm_eval.py --deals 200 --opponent heuristic --lessons lessons_1.json
+    python scripts/llm_eval.py --deals 150 --opponent heuristic --lessons lessons_1.json \
+        --alone --cancel-lessons cancel_lessons_0.json
 """
 
 import argparse
@@ -86,9 +89,13 @@ def main() -> None:
     )
     parser.add_argument("--opponent", choices=["agent", "heuristic"], default="agent")
     parser.add_argument("--lessons", type=Path, help=".json file with the lessons to play with")
+    parser.add_argument("--alone", action="store_true", help="the model cancels and chooses trump")
+    parser.add_argument("--cancel-lessons", type=Path, help=".json file, only with --alone")
     parser.add_argument("--workers", type=int, default=16, help="parallel threads")
     parser.add_argument("--out", type=Path, default=ROOT / "runs" / "llm_eval")
     args = parser.parse_args()
+    if args.cancel_lessons and not args.alone:
+        parser.error("--cancel-lessons needs --alone: otherwise the head decides")
     deal_ids = list(range(args.deals)) if args.ids is None else args.ids
     name = f"deals_{args.deals}" if args.ids is None else f"ids_{deal_ids[0]}-{deal_ids[-1]}"
     if args.opponent == "heuristic":
@@ -96,6 +103,11 @@ def main() -> None:
     lessons = json.loads(args.lessons.read_text())["lessons"] if args.lessons else []
     if args.lessons:
         name = f"{args.lessons.stem}_{name}"
+    cancel_lessons: list[str] = []
+    if args.cancel_lessons:
+        cancel_lessons = json.loads(args.cancel_lessons.read_text())["lessons"]
+    if args.alone:
+        name = f"alone_{name}"
     args.out.mkdir(parents=True, exist_ok=True)
     path, deals_path = args.out / f"{name}.json", args.out / f"{name}.jsonl"
     for old in (path, deals_path):
@@ -112,12 +124,13 @@ def main() -> None:
 
     def make_teams(i: int) -> Teams:
         llm = LLMAgent(
-            project_agent(i),
+            None if args.alone else project_agent(i),
             OpenAI(timeout=CALL_TIMEOUT, max_retries=5),
             MODEL,
             EFFORT,
             np.random.default_rng(i),
             lessons=lessons,
+            cancel_lessons=cancel_lessons,
         )
         llm_agents[i] = llm
         opponent: Agent = (
@@ -171,6 +184,8 @@ def main() -> None:
         "head": HEAD,
         "opponent": args.opponent,
         "lessons": lessons,
+        "alone": args.alone,
+        "cancel_lessons": cancel_lessons,
         "deal_seed": DEAL_SEED,
         "deal_ids": deal_ids,
         "workers": args.workers,
