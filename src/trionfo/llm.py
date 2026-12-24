@@ -573,7 +573,7 @@ def rules_with_lessons(rules: str, lessons: Sequence[str] = ()) -> str:
     message after it, so the provider can serve the common part from its cache.
 
     Args:
-        rules: RULES for the cards, CHOICE_RULES for cancelling.
+        rules: RULES for the cards, CHOICE_RULES for cancelling and trump.
         lessons: Lessons from ``parse_lessons``, in order.
 
     Returns:
@@ -999,7 +999,7 @@ class LLMAgent:
 
     For the cards the model sees RULES, its lessons if any, and ``move_prompt`` of its own
     observation only; for trump and cancelling, CHOICE_RULES and its own ten cards only, with its
-    lessons on cancelling, if any, when it is asked whether to cancel. A move with a single legal
+    lessons on that decision, if any. A move with a single legal
     card is played without calling the model. If a reply is not a single legal option, the model
     is asked once more; if it fails again, a random legal option is taken.
     Every call is logged in ``calls``.
@@ -1017,6 +1017,8 @@ class LLMAgent:
             the provider's limit of requests per minute.
         lessons: Lessons added to the rules when playing a card, not when choosing trump.
         cancel_lessons: Lessons added to the rules only when deciding whether to cancel.
+        trump_lessons: Lessons added to the rules only when choosing trump, not when naming the two
+            best choices.
         calls: One record per model call: decision number, kind ("card", "trump", "two trumps",
             "cancel", "lessons" or "mistakes"), attempt, messages, reply, option read (None if
             not legal; missing for lessons and mistakes), card named for a card call (even if
@@ -1036,6 +1038,7 @@ class LLMAgent:
         min_interval: float = 0.0,
         lessons: Sequence[str] = (),
         cancel_lessons: Sequence[str] = (),
+        trump_lessons: Sequence[str] = (),
     ) -> None:
         """Initialize the agent.
 
@@ -1051,12 +1054,15 @@ class LLMAgent:
             min_interval: Least number of seconds between the starts of two calls.
             lessons: Lessons added to the rules when playing a card.
             cancel_lessons: Lessons added to the rules when deciding whether to cancel.
+            trump_lessons: Lessons added to the rules when choosing trump.
 
         Raises:
-            ValueError: If there are lessons on cancelling but ``agent`` decides it.
+            ValueError: If there are lessons on cancelling or trump but ``agent`` decides.
         """
         if agent is not None and cancel_lessons:
             raise ValueError("cancel_lessons would be ignored: the wrapped agent decides")
+        if agent is not None and trump_lessons:
+            raise ValueError("trump_lessons would be ignored: the wrapped agent decides")
         self.agent = agent
         self.client = client
         self.model = model
@@ -1066,6 +1072,7 @@ class LLMAgent:
         self.min_interval = min_interval
         self.lessons = tuple(lessons)
         self.cancel_lessons = tuple(cancel_lessons)
+        self.trump_lessons = tuple(trump_lessons)
         self.calls: list[dict[str, Any]] = []
         self.fallbacks = 0
         self._moves = 0
@@ -1110,7 +1117,7 @@ class LLMAgent:
         retry = f"That is not one of the choices. Reply with exactly one of: {names}."
         return self._decide(
             "trump",
-            CHOICE_RULES,
+            rules_with_lessons(CHOICE_RULES, self.trump_lessons),
             trump_prompt(hand, legal),
             lambda reply: parse_choice(reply, legal),
             retry,

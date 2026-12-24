@@ -758,10 +758,26 @@ def test_cancel_lessons_are_sent_only_when_asking_whether_to_cancel():
     assert cancelling.endswith("\n1. If A, cancel.\n")
 
 
-def test_cancel_lessons_are_refused_when_another_agent_decides():
+def test_trump_lessons_are_sent_only_when_choosing_trump():
+    client = FakeClient()
     rng = np.random.default_rng(0)
-    with pytest.raises(ValueError):
-        LLMAgent(HeuristicAgent(), None, "m", "low", rng, cancel_lessons=["If A, cancel."])
+    agent = LLMAgent(None, client, "m", "low", rng, trump_lessons=["If A, choose B."])
+    state = new_hand(cancellable_deal(), 0)
+    legal = legal_trump_choices(state)
+    agent.choose_trump(state.hands[0], legal)
+    agent.cancel_hand(state.hands[0])
+    agent.play_card(*first_move())
+    agent.best_two_trumps(state.hands[0], legal)
+    trump, *others = [request["instructions"] for request in client.requests]
+    assert trump == rules_with_lessons(CHOICE_RULES, ["If A, choose B."])
+    assert not any("If A, choose B." in instructions for instructions in others)
+
+
+@pytest.mark.parametrize("kind", ["cancel_lessons", "trump_lessons"])
+def test_choice_lessons_are_refused_when_another_agent_decides(kind):
+    rng = np.random.default_rng(0)
+    with pytest.raises(ValueError, match=kind):
+        LLMAgent(HeuristicAgent(), None, "m", "low", rng, **{kind: ["If A, do B."]})
 
 
 @pytest.mark.parametrize("hands", [0, 1])
