@@ -45,8 +45,10 @@ from trionfo.llm import (
     SEAT_NAMES,
     TABLE_SEATS,
     TABLE_TEAMS,
+    CancellableHand,
     LLMAgent,
     Mistake,
+    cancel_experience_text,
     cancel_prompt,
     choice_name,
     facts_text,
@@ -388,6 +390,37 @@ def test_cancel_prompt_shows_the_hand_and_asks_cancel_or_play():
     prompt = cancel_prompt(hand)
     assert prompt.startswith(hand_text(hand))
     assert prompt.endswith("Reply with exactly one word, cancel or play, and nothing else.")
+
+
+def test_cancel_experience_text_shows_only_the_choosers_cards_and_the_result():
+    hands = [tuple(deal(np.random.default_rng(seed))[0]) for seed in range(3)]
+    played = [
+        CancellableHand(hands[0], True, 0, -5),
+        CancellableHand(hands[1], True, 1, 2),
+        CancellableHand(hands[2], False, 3, 6),
+    ]
+    text = cancel_experience_text(played)
+    header, *blocks = re.split(r"\n\n=== Hand \d of 3 ===\n", text)
+    assert header.splitlines()[1:] == [
+        "- all hands (3): +0.33",
+        "- hands you wanted to cancel (2): -0.50",
+        "- hands you wanted to play (1): +2.00",
+    ]
+    ends = [
+        "Your answer: cancel. Trump played: denari. Result: -1.67.",
+        "Your answer: cancel. Trump played: coppe. Result: +0.67.",
+        "Your answer: play. Trump played: bastoni. Result: +2.00.",
+    ]
+    # Equality, so nothing else (such as another player's card) can be in the text.
+    assert blocks == [f"{hand_text(h)}\n{end}" for h, end in zip(hands, ends, strict=True)]
+
+
+def test_cancel_experience_text_skips_empty_groups_and_refuses_no_hands():
+    hand = tuple(deal(np.random.default_rng(0))[0])
+    text = cancel_experience_text([CancellableHand(hand, True, 0, 3)])
+    assert "wanted to play" not in text
+    with pytest.raises(ValueError):
+        cancel_experience_text([])
 
 
 @pytest.mark.parametrize(

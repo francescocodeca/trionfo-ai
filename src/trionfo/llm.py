@@ -649,6 +649,61 @@ def cancel_prompt(hand: Sequence[int]) -> str:
     )
 
 
+@dataclass(frozen=True)
+class CancellableHand:
+    """A hand its chooser could have cancelled, played anyway to see how it went.
+
+    Attributes:
+        hand: The chooser's ten cards.
+        would_cancel: Whether the model, asked before the play, wanted to cancel.
+        trump: The suit played as trump.
+        margin: Points of the chooser's team minus the other team's, in thirds of a point.
+    """
+
+    hand: tuple[int, ...]
+    would_cancel: bool
+    trump: int
+    margin: int
+
+
+def cancel_experience_text(played: Sequence[CancellableHand]) -> str:
+    """Describe hands that could be cancelled, for a language model learning when to cancel.
+
+    Each hand shows only what the chooser knew, then the trump played and the result: no card of
+    the other players. The averages are computed here because language models are poor at sums,
+    and only by the model's own answer: any other grouping would be a hint.
+
+    Args:
+        played: The hands, at least one.
+
+    Returns:
+        The average results, then one block per hand.
+
+    Raises:
+        ValueError: If there are no hands.
+    """
+    if not played:
+        raise ValueError("no hands to describe")
+    groups = (
+        ("all hands", played),
+        ("hands you wanted to cancel", [h for h in played if h.would_cancel]),
+        ("hands you wanted to play", [h for h in played if not h.would_cancel]),
+    )
+    parts = ["Average result (cancelling is worth 0):"]
+    for label, group in groups:
+        if group:
+            mean = sum(h.margin for h in group) / len(group) / THIRDS_PER_POINT
+            parts[0] += f"\n- {label} ({len(group)}): {mean:+.2f}"
+    for number, h in enumerate(played, start=1):
+        parts.append(
+            f"=== Hand {number} of {len(played)} ===\n{hand_text(h.hand)}\n"
+            f"Your answer: {'cancel' if h.would_cancel else 'play'}. "
+            f"Trump played: {SUIT_NAMES[h.trump]}. "
+            f"Result: {h.margin / THIRDS_PER_POINT:+.2f}."
+        )
+    return "\n\n".join(parts)
+
+
 def facts_text(obs: Observation) -> str:
     """List facts the player can deduce for certain from its observation, in English.
 
