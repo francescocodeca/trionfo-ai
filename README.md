@@ -240,9 +240,29 @@ The network against the heuristic, for three training seeds:
 
 All values are on the same 2,000 deals, each with an interval of about ± 0.08; over 10,000 deals
 the 200,000-hand network gives +0.68 ± 0.03. The three seeds end up within 0.03 of each other at
-100,000 hands, so the result is not the luck of one training run. Seed 1 continued to 200,000
-hands beats its own 100,000-hand checkpoint by +0.16 ± 0.07: the curve is flattening but has
-not stopped.
+100,000 hands: all three clearly beat the heuristic, but three runs are too few to say how much
+the strength varies from one run to another (measured below). Seed 1 continued to 200,000 hands
+beats its own 100,000-hand checkpoint by +0.16 ± 0.07.
+
+### How much does one training run vary?
+
+An interval over the deals says how well one trained network has been measured, not how different
+it would be if trained again. To measure this, ten identical branches continued self-play for
+25,000 hands from the 200,000-hand network, with only the seed changed, and played the same
+10,000 deals against the heuristic. They scored from +0.63 to +0.86:
+
+| Standard deviation between the branches | Points per hand |
+|---|---:|
+| Observed | 0.077 |
+| Expected from the evaluation alone | 0.014 |
+| Due to the training | **0.075** (95% interval 0.051 to 0.139) |
+
+So a comparison between two variants trained once each has an interval of about ± 0.21, whatever
+the number of deals; reaching ± 0.05 would take about 18 runs per variant. This was measured
+after the experiments below, which trained each variant once: differences of that size are
+reported as not shown. The ± 0.21 is an estimate for branches of this length, applied to the
+others as an approximation. Results about one given network, such as +0.68 ± 0.03, are not
+affected.
 
 ### Other checks
 
@@ -250,8 +270,9 @@ not stopped.
   rely on private conventions. A team made of a seed-1 and a seed-2 agent does as well against
   the heuristic as two agents from the same run: +0.001 ± 0.020 (10,000 deals).
 - **Exploitability.** A copy of the network trained for 100,000 more hands only against the
-  frozen network found no weakness to exploit: it does no better than a control trained in
-  self-play, −0.04 ± 0.04 (10,000 deals).
+  frozen network found no weakness to exploit: its difference from a control trained in
+  self-play is −0.04 ± 0.04 over 10,000 deals, about ± 0.21 with the noise of training, so only
+  a large weakness is ruled out.
 - **Cancelling.** The learned cancel decision beats the fixed rule by +0.21 ± 0.03 points per
   hand where cancelling is allowed (1,000 new hands × 100 deals). Cancelling is allowed in a
   small share of hands, so this is worth about +0.01 per hand overall: too small to measure on
@@ -273,9 +294,10 @@ out to be very hard to beat.
 2. **Was the card network the problem?** It had only ever played the trump chosen by the rule.
    Forcing the rule's second choice cost it −0.29 ± 0.05 of its lead over the heuristic, while
    the heuristic did not suffer, so the card network was weak with unusual trumps. A network
-   trained from scratch with the second choice forced in half of the hands recovered half of that
-   loss (+0.12 ± 0.04, short of the +0.15 set in advance), and a new trump head on it still
-   matched the rule (+0.003 ± 0.038).
+   trained from scratch with the second choice forced in half of the hands did better there by
+   +0.12 ± 0.04, short of the +0.15 set in advance. With one training run each, that gain is not
+   distinguishable from the noise of training. A new trump head on it still matched the rule
+   (+0.003 ± 0.038).
 3. **How much is there to gain at all?** Keeping the chooser's hand and dealing the other 30
    cards 100 times, for 1,000 hands, measures the value of each trump for the hand itself. The
    best possible choice from one's own hand beats the rule by at most +0.04 ± 0.01, and by
@@ -293,11 +315,16 @@ at all (see [Choosing trump and cancelling](#choosing-trump-and-cancelling)).
 
 ### Smaller changes
 
+Neither change showed an improvement, so the original settings stayed. Each variant was trained
+once: the first interval covers the deals only, the second adds the
+[noise of training](#how-much-does-one-training-run-vary).
+
 - **Training on rounded points.** The game scores whole points, but the network learns from
-  thirds. Training on whole points, which is the real objective, was worse by −0.05 ± 0.03:
-  thirds carry the same ranking with a finer signal.
-- **Less exploration.** Lowering $\varepsilon$ from 0.1 to 0.01 for 25,000 hands was worse by
-  −0.17 ± 0.07 against the same training with $\varepsilon = 0.1$.
+  thirds, a finer signal. Training on whole points, which is the real objective, gave
+  −0.05 ± 0.03 over the deals, about ± 0.21 in all: no difference is shown.
+- **Less exploration.** Lowering $\varepsilon$ from 0.1 to 0.01 for 25,000 hands gave
+  −0.17 ± 0.07 against the same training with $\varepsilon = 0.1$, about ± 0.22 in all: it may be
+  worse, but this is not shown either.
 
 ## A language model at the table
 
@@ -425,14 +452,16 @@ notebooks/           experiments, in order
     12_cancel_redeal           value of playing a cancellable hand, fixed cancel rule
     13_cancel_head             learned cancel decision
     14_complete_agent          complete agent against the heuristic, 10,000 deals
-scripts/             experiments with the language model (`llm_*.py`)
+scripts/             experiments with the language model (`llm_*.py`) and noise of training
+                     (`training_noise_*.py`: train, evaluate, measure)
 pyproject.toml       package, optional dependencies, ruff and pytest settings
 environment.yml      conda environment (Python 3.12)
 ```
 
 Trained models (`checkpoints/`) and generated data (`runs/`) are not in the repository; the
 notebooks recreate them, except for the data of the language model, which the scripts collect with
-paid API calls.
+paid API calls. The `training_noise_*.py` scripts need the checkpoints and data of notebooks 04, 06,
+07 and 11.
 
 ## Installation and reproduction
 
