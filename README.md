@@ -36,7 +36,7 @@ communicate. It is close to Marafon (Beccaccino) from Romagna, without its signa
   deal.
 - **Match.** Points are added up after each hand; once a team has 41 or more, the team with more
   points wins (a tie means one more hand). The agent in this repository plays single hands and
-  maximises its team's points in the hand; the full match is future work.
+  maximises its team's points in the hand, without looking at the score of the match.
 
 ## Why it is an interesting problem
 
