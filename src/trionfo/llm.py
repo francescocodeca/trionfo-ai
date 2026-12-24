@@ -755,6 +755,35 @@ def cancel_experience_text(played: Sequence[CancellableHand]) -> str:
     return "\n\n".join(parts)
 
 
+# As in CANCEL_REVIEW_RULES, no hint on what to look at in the cards. The same text is sent with
+# and without results, so that the results are the only difference between the two.
+TRUMP_REVIEW_RULES = (
+    _INTRO_AND_CARDS
+    + _CHOOSING
+    + _PLAY_AND_POINTS
+    + f"""\
+Learning to choose trump
+- You are not playing now. You will read hands in which you were the chooser and were asked for
+  your two best choices of trump, the best first.
+- For each hand you see the chooser's 10 cards and your two choices. If the hand was played, you
+  also see a result for each choice: the same deal was played once with each, with you in all four
+  seats. The result is the points of the chooser's team minus those of the other team, before
+  rounding down, with the points of a declared cricca included.
+- Write lessons to choose, in future hands with different cards, the trump that gives the chooser's
+  team the best result on average.
+- If there are results, remember that one result depends a lot on luck: compare groups of similar
+  hands, not single ones. Your first choice may have been the wrong one.
+- A lesson must be usable by a chooser who sees only their own 10 cards. Do not write about whether
+  to cancel or how to play the cards, and do not mention single hands.
+- Each lesson is one sentence of at most {MAX_LESSON_WORDS} words that says in which hands it
+  applies and which suit to choose.
+
+Reply with at most {MAX_LESSONS} lessons, the most useful first, one per line, numbered 1., 2., 3.
+and so on, and nothing else.
+"""
+)
+
+
 @dataclass(frozen=True)
 class TwoTrumpsHand:
     """A chooser's hand with the model's two best trump choices, and how each one went.

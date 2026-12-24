@@ -46,6 +46,7 @@ from trionfo.llm import (
     SEAT_NAMES,
     TABLE_SEATS,
     TABLE_TEAMS,
+    TRUMP_REVIEW_RULES,
     CancellableHand,
     LLMAgent,
     Mistake,
@@ -427,6 +428,17 @@ def test_cancel_experience_text_skips_empty_groups_and_says_when_there_are_no_ha
     control = cancel_experience_text([])
     assert "no hands to read" in control
     assert mentioned_cards(control) == []
+
+
+def test_trump_review_rules_share_the_choice_rules_and_give_no_hint():
+    shared = CHOICE_RULES[: CHOICE_RULES.index("You will be asked one question")]
+    assert TRUMP_REVIEW_RULES.startswith(shared)
+    task = TRUMP_REVIEW_RULES[len(shared) :]
+    assert f"at most {MAX_LESSONS} lessons" in task
+    assert f"at most {MAX_LESSON_WORDS} words" in task
+    # The lessons must come from the hands: nothing on what makes a suit a good trump.
+    assert not re.search(r"\b(long|short|length|high|low|strong|weak|many|few)", task)
+    assert not re.search(r"\b(Asso|Re|Cavallo|Fante)\b", task)
 
 
 def test_trump_experience_text_shows_only_the_choosers_cards_choices_and_results():
