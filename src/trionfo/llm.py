@@ -755,6 +755,61 @@ def cancel_experience_text(played: Sequence[CancellableHand]) -> str:
     return "\n\n".join(parts)
 
 
+@dataclass(frozen=True)
+class TwoTrumpsHand:
+    """A chooser's hand with the model's two best trump choices, and how each one went.
+
+    Attributes:
+        hand: The chooser's ten cards.
+        choices: The first and second (trump, cricca) choice of ``LLMAgent.best_two_trumps``.
+        margins: Points of the chooser's team minus the other team's when the same deal is played
+            with the first and with the second choice, in thirds of a point and with the cricca
+            included; None if the hand was not played.
+    """
+
+    hand: tuple[int, ...]
+    choices: tuple[tuple[int, bool], tuple[int, bool]]
+    margins: tuple[int, int] | None = None
+
+
+def trump_experience_text(seen: Sequence[TwoTrumpsHand]) -> str:
+    """Describe hands with two trump choices, for a language model learning to choose trump.
+
+    Each hand shows only what the chooser knew, its two choices and, if the hand was played, the
+    two results: no card of the other players. The averages are only by first and second choice:
+    any other grouping, such as by length of the suit, would be a hint.
+
+    Args:
+        seen: The hands, all with results or all without. Without results it is the control: the
+            same hands and choices, but nothing to learn from how they went.
+
+    Returns:
+        The average results, if there are any, then one block per hand.
+
+    Raises:
+        ValueError: If there are no hands, or only some of them have results.
+    """
+    margins = [h.margins for h in seen if h.margins is not None]
+    if not seen or len(margins) not in (0, len(seen)):
+        raise ValueError("trump_experience_text needs hands all with results or all without")
+    parts = []
+    if margins:
+        first, second = (sum(m) / len(m) / THIRDS_PER_POINT for m in zip(*margins, strict=True))
+        parts.append(
+            f"Average result over {len(seen)} hands:\n"
+            f"- your first choice: {first:+.2f}\n- your second choice: {second:+.2f}"
+        )
+    for number, h in enumerate(seen, start=1):
+        lines = [f"=== Hand {number} of {len(seen)} ===", hand_text(h.hand)]
+        for k, label in enumerate(("first", "second")):
+            line = f"Your {label} choice: {choice_name(h.choices[k])}."
+            if h.margins is not None:
+                line += f" Result: {h.margins[k] / THIRDS_PER_POINT:+.2f}."
+            lines.append(line)
+        parts.append("\n".join(lines))
+    return "\n\n".join(parts)
+
+
 def facts_text(obs: Observation) -> str:
     """List facts the player can deduce for certain from its observation, in English.
 

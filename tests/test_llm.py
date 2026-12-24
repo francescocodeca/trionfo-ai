@@ -49,6 +49,7 @@ from trionfo.llm import (
     CancellableHand,
     LLMAgent,
     Mistake,
+    TwoTrumpsHand,
     cancel_experience_text,
     cancel_prompt,
     choice_name,
@@ -69,6 +70,7 @@ from trionfo.llm import (
     review_prompt,
     rules_with_lessons,
     states_to_move,
+    trump_experience_text,
     trump_prompt,
     two_trumps_prompt,
 )
@@ -425,6 +427,44 @@ def test_cancel_experience_text_skips_empty_groups_and_says_when_there_are_no_ha
     control = cancel_experience_text([])
     assert "no hands to read" in control
     assert mentioned_cards(control) == []
+
+
+def test_trump_experience_text_shows_only_the_choosers_cards_choices_and_results():
+    hands = [tuple(deal(np.random.default_rng(seed))[0]) for seed in range(2)]
+    choices = [((0, False), (2, False)), ((3, True), (1, False))]
+    margins = [(-5, 2), (9, 6)]
+    seen = [TwoTrumpsHand(*h) for h in zip(hands, choices, margins, strict=True)]
+    header, *blocks = re.split(r"\n\n=== Hand \d of 2 ===\n", trump_experience_text(seen))
+    assert header.splitlines() == [
+        "Average result over 2 hands:",
+        "- your first choice: +0.67",
+        "- your second choice: +1.33",
+    ]
+    ends = [
+        "Your first choice: denari. Result: -1.67.\nYour second choice: spade. Result: +0.67.",
+        "Your first choice: bastoni with cricca. Result: +3.00.\n"
+        "Your second choice: coppe. Result: +2.00.",
+    ]
+    # Equality, so nothing else (such as another player's card) can be in the text.
+    assert blocks == [f"{hand_text(h)}\n{end}" for h, end in zip(hands, ends, strict=True)]
+
+
+def test_trump_experience_text_without_results_differs_only_by_the_results():
+    hands = [tuple(deal(np.random.default_rng(seed))[0]) for seed in range(2)]
+    choices = ((0, False), (2, False))
+    control = trump_experience_text([TwoTrumpsHand(h, choices) for h in hands])
+    played = trump_experience_text([TwoTrumpsHand(h, choices, (3, -3)) for h in hands])
+    cards_and_choices = played[played.index("=== Hand 1") :]
+    assert control == re.sub(r" Result: [+-]\d+\.\d\d\.", "", cards_and_choices)
+
+
+def test_trump_experience_text_refuses_no_hands_and_missing_results():
+    hand = tuple(deal(np.random.default_rng(0))[0])
+    choices = ((0, False), (2, False))
+    mixed = [TwoTrumpsHand(hand, choices), TwoTrumpsHand(hand, choices, (3, -3))]
+    for seen in ([], mixed):
+        with pytest.raises(ValueError, match="all with results or all without"):
+            trump_experience_text(seen)
 
 
 def test_cancel_review_rules_share_the_choice_rules_but_not_the_reply_format():
