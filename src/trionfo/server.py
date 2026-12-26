@@ -86,7 +86,7 @@ class Room:
         lock: Held while the hand changes, so that two connections never change it together.
     """
 
-    def __init__(self, table: Table, agent: Agent, delay: float = 1.0) -> None:
+    def __init__(self, table: Table, agent: Agent, delay: float = 1.5) -> None:
         """Open a room where nobody is connected yet.
 
         Args:
@@ -268,7 +268,7 @@ class Lobby:
         self,
         make_table: Callable[[], Table],
         agent: Agent,
-        delay: float = 1.0,
+        delay: float = 1.5,
         max_rooms: int = 1000,
         max_idle: float = 3600.0,
     ) -> None:

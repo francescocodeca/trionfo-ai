@@ -15,7 +15,7 @@ let socket;
 let isHost = false;
 let choosing = false;  // Whether this page is still without a seat.
 let changingSeats = false;  // Whether the host has opened the seats in the middle of a match.
-const TRICK_TIME = 1800;  // Milliseconds a finished trick stays on the table.
+const TRICK_TIME = 2800;  // Milliseconds a finished trick stays on the table.
 let collected = null;  // Move at which the last trick was taken away.
 let collecting;  // Timer that takes it away.
 let last = null;  // Last message drawn, to draw it again when changingSeats changes.
