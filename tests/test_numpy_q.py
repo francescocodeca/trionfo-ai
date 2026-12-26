@@ -16,7 +16,7 @@ from trionfo.game import (
     play,
     to_move,
 )
-from trionfo.numpy_q import NumpyQ
+from trionfo.numpy_q import NumpyQ, load_numpy_q
 from trionfo.torch_q import HiddenNet, TorchQ
 
 
@@ -40,3 +40,13 @@ def test_numpy_q_matches_pytorch_on_real_decisions(input_size):
             assert q.shape == (len(legal),)
             np.testing.assert_allclose(q, torch_q.predict(x), atol=1e-5)
             state = play(state, legal[rng.integers(len(legal))])
+
+
+def test_saved_weights_give_the_same_values_after_loading(tmp_path):
+    torch.manual_seed(0)
+    net = HiddenNet(5, 8)
+    weights = {name: p.numpy() for name, p in net.state_dict().items()}
+    np.savez(tmp_path / "net.npz", **weights)
+    loaded = load_numpy_q(tmp_path / "net.npz")
+    x = np.random.default_rng(0).random((10, 5), dtype=np.float32)
+    np.testing.assert_array_equal(loaded.predict(x), NumpyQ(*weights.values()).predict(x))

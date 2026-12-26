@@ -1,6 +1,10 @@
 """Trained value network in plain numpy, to play without installing PyTorch."""
 
+from pathlib import Path
+
 import numpy as np
+
+WEIGHT_NAMES = ("hidden.weight", "hidden.bias", "out.weight", "out.bias")
 
 
 class NumpyQ:
@@ -48,3 +52,19 @@ class NumpyQ:
         x = x[:, : self.hidden_weight.shape[1]]
         hidden = np.maximum(0, x @ self.hidden_weight.T + self.hidden_bias)
         return hidden @ self.out_weight + self.out_bias
+
+
+def load_numpy_q(path: Path) -> NumpyQ:
+    """Load a network exported by scripts/export_weights.py.
+
+    Args:
+        path: A .npz file with one array for each of WEIGHT_NAMES.
+
+    Returns:
+        The network, ready to predict.
+
+    Raises:
+        KeyError: If one of the arrays is missing.
+    """
+    with np.load(path) as weights:
+        return NumpyQ(*(weights[name] for name in WEIGHT_NAMES))
