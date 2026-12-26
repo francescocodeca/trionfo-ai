@@ -1,13 +1,15 @@
 """Table where people and agents play a hand together, one action at a time."""
 
 from collections.abc import Sequence
+from typing import Any
 
 from trionfo.agents import Agent
-from trionfo.cards import HAND_SIZE
+from trionfo.cards import HAND_SIZE, NUM_PLAYERS
 from trionfo.game import (
     can_cancel,
     cancel,
     choose_trump,
+    hand_points,
     legal_plays,
     legal_trump_choices,
     new_hand,
@@ -134,3 +136,46 @@ class Table:
             raise ValueError(f"It is not the turn of seat {seat}")
         if choosing != (self.state.trump is None):
             raise ValueError("Trump is already chosen" if choosing else "Trump is not chosen yet")
+
+
+def player_view(table: Table, seat: int) -> dict[str, Any]:
+    """Return everything the page of one player may know, ready to be sent as JSON.
+
+    The other players' cards never enter the view, nor anything that depends on them: only the
+    chooser is told whether the hand can be cancelled, since that says its cards are poor. As at a
+    real table, only the last completed trick can be looked at again.
+
+    Args:
+        table: Table with the hand in progress.
+        seat: Absolute seat of the player.
+
+    Returns:
+        A dictionary where seats are relative to the player, as in Observation, with keys: hand;
+        turn (None when the hand is over); chooser; trump; cricca; leader and trick, for the
+        current trick; last_trick, as (leader, cards) or None; cards_left, by relative seat;
+        legal_cards, trump_choices and can_cancel, empty or False unless the player must take that
+        decision now; cancelled; points of the player's team and of the other, or None before the
+        end.
+    """
+    state = table.state
+    obs = observation(state, seat)
+    turn = table.turn()
+    choosing = turn == seat and state.trump is None
+    playing = turn == seat and state.trump is not None
+    points = hand_points(state) if turn is None else None
+    return {
+        "hand": obs.hand,
+        "turn": None if turn is None else (turn - seat) % NUM_PLAYERS,
+        "chooser": obs.chooser,
+        "trump": obs.trump,
+        "cricca": obs.cricca,
+        "leader": obs.leader,
+        "trick": obs.trick,
+        "last_trick": obs.past_tricks[-1] if obs.past_tricks else None,
+        "cards_left": [len(state.hands[(seat + r) % NUM_PLAYERS]) for r in range(NUM_PLAYERS)],
+        "legal_cards": legal_plays(state) if playing else [],
+        "trump_choices": legal_trump_choices(state) if choosing else [],
+        "can_cancel": choosing and can_cancel(state),
+        "cancelled": state.cancelled,
+        "points": None if points is None else (points[seat % 2], points[1 - seat % 2]),
+    }
