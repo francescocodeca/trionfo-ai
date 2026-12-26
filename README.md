@@ -470,14 +470,14 @@ With [conda](https://docs.conda.io/):
 ```bash
 conda env create -f environment.yml
 conda activate trionfo
-pip install -e ".[dev,env]"
+pip install -e ".[dev,env,web]"
 pytest
 ```
 
-`dev` adds pytest, ruff, matplotlib and the notebook kernel; `env` adds PettingZoo. PyTorch runs
-on the CPU, which for networks this small was faster than the Apple GPU. The language model needs
-the extra `llm` and an OpenAI key in `OPENAI_API_KEY`; its answers are not reproducible, and each
-script states at the top what it does and how to run it.
+`dev` adds pytest, ruff, matplotlib and the notebook kernel; `env` adds PettingZoo; `web` adds
+FastAPI and uvicorn. PyTorch runs on the CPU, which for networks this small was faster than the
+Apple GPU. The language model needs the extra `llm` and an OpenAI key in `OPENAI_API_KEY`; its
+answers are not reproducible, and each script states at the top what it does and how to run it.
 
 Every random choice comes from a seeded numpy generator, passed explicitly to the functions,
 and network weights are initialised after `torch.manual_seed`, so rerunning a notebook gives

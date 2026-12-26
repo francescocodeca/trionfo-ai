@@ -13,7 +13,7 @@ jobs:
       - name: Install CPU-only PyTorch
         run: pip install torch --index-url https://download.pytorch.org/whl/cpu
       - name: Install package
-        run: pip install -e ".[dev,env]"
+        run: pip install -e ".[dev,env,web]"
       - name: Lint
         run: ruff check . && ruff format --check .
       - name: Test

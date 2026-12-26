@@ -29,6 +29,12 @@ env = [
 llm = [
     "openai>=3.72",
 ]
+web = [
+    "fastapi>=0.168",
+    "uvicorn>=0.58",
+    "websockets>=17",
+    "httpx2>=2.18",
+]
 
 [tool.setuptools.packages.find]
 where = ["src"]

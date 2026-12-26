@@ -5,7 +5,7 @@ from collections.abc import Sequence
 from typing import Any
 
 from trionfo.agents import Agent
-from trionfo.cards import HAND_SIZE, NUM_PLAYERS
+from trionfo.cards import HAND_SIZE, NUM_CARDS, NUM_PLAYERS
 from trionfo.game import (
     can_cancel,
     cancel,
@@ -55,6 +55,16 @@ class Table:
         if self.state.cancelled or len(self.state.past_tricks) == HAND_SIZE:
             return None
         return self.state.chooser if self.state.trump is None else to_move(self.state)
+
+    def move(self) -> int:
+        """Return how many decisions have been taken: 0 before trump, then 1 plus the cards played.
+
+        Returns:
+            The number of the next decision, which grows by one with each action.
+        """
+        if self.state.trump is None:
+            return 0
+        return 1 + NUM_CARDS - sum(len(hand) for hand in self.state.hands)
 
     def cancel(self, seat: int) -> None:
         """Cancel the hand.
@@ -151,12 +161,12 @@ def player_view(table: Table, seat: int) -> dict[str, Any]:
         seat: Absolute seat of the player.
 
     Returns:
-        A dictionary where seats are relative to the player, as in Observation, with keys: hand;
-        turn (None when the hand is over); chooser; trump; cricca; leader and trick, for the
-        current trick; last_trick, as (leader, cards) or None; cards_left, by relative seat;
-        legal_cards, trump_choices and can_cancel, empty or False unless the player must take that
-        decision now; cancelled; points of the player's team and of the other, or None before the
-        end.
+        A dictionary where seats are relative to the player, as in Observation, with keys: move,
+        to send back with an action; hand; turn (None when the hand is over); chooser; trump;
+        cricca; leader and trick, for the current trick; last_trick, as (leader, cards) or None;
+        cards_left, by relative seat; legal_cards, trump_choices and can_cancel, empty or False
+        unless the player must take that decision now; cancelled; points of the player's team and
+        of the other, or None before the end.
     """
     state = table.state
     obs = observation(state, seat)
@@ -165,6 +175,7 @@ def player_view(table: Table, seat: int) -> dict[str, Any]:
     playing = turn == seat and state.trump is not None
     points = hand_points(state) if turn is None else None
     return {
+        "move": table.move(),
         "hand": obs.hand,
         "turn": None if turn is None else (turn - seat) % NUM_PLAYERS,
         "chooser": obs.chooser,
@@ -186,8 +197,10 @@ def apply_message(table: Table, seat: int, text: str) -> None:
     """Take the action written in a message from the page of one player.
 
     The message is a JSON object: {"type": "card", "card": 12}, or {"type": "trump", "trump": 1,
-    "cricca": false}, or {"type": "cancel"}. It comes from outside, so nothing in it is trusted;
-    the seat is not read from it but given by the server, which knows whose connection it is.
+    "cricca": false}, or {"type": "cancel"}, always with the "move" of the view it answers:
+    without it, the second of two quick clicks could be taken as the player's next card. The
+    message comes from outside, so nothing in it is trusted; the seat is not read from it but
+    given by the server, which knows whose connection it is.
 
     Args:
         table: Table with the hand in progress.
@@ -199,6 +212,10 @@ def apply_message(table: Table, seat: int, text: str) -> None:
             now; the hand is left as it was.
     """
     message = json.loads(text)
+    if not isinstance(message, dict):
+        raise ValueError("Unknown message")
+    if message.get("move") != table.move():
+        raise ValueError("The message is out of date")
     # type(...) is int, because True == 1 and 12.0 == 12 would pass the checks of legality.
     match message:
         case {"type": "card", "card": card} if type(card) is int:

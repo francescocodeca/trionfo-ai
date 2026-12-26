@@ -141,14 +141,14 @@ def test_view_shows_the_last_trick_and_the_points_of_each_side():
 
 def test_messages_take_the_same_actions_as_the_methods():
     table = Table(deal(np.random.default_rng(7)), 0, [None] * NUM_PLAYERS)
-    apply_message(table, 0, '{"type": "trump", "trump": 2, "cricca": false}')
+    apply_message(table, 0, '{"move": 0, "type": "trump", "trump": 2, "cricca": false}')
     assert (table.state.trump, table.state.cricca) == (2, False)
     card = legal_plays(table.state)[0]
-    apply_message(table, 0, json.dumps({"type": "card", "card": card}))
+    apply_message(table, 0, json.dumps({"move": 1, "type": "card", "card": card}))
     assert table.state.trick == (card,)
 
     poor = Table(cancellable_deal(np.random.default_rng(7), 0), 0, [None] * NUM_PLAYERS)
-    apply_message(poor, 0, '{"type": "cancel"}')
+    apply_message(poor, 0, '{"move": 0, "type": "cancel"}')
     assert poor.state.cancelled
 
 
@@ -160,23 +160,24 @@ def test_messages_take_the_same_actions_as_the_methods():
         "3",
         "[]",
         "{}",
-        '{"type": "other"}',
-        '{"type": "card"}',
-        '{"type": "card", "card": "0"}',
-        '{"type": "card", "card": null}',
-        '{"type": "card", "card": [0]}',
-        '{"type": "trump", "trump": 1}',
-        '{"type": "trump", "trump": true, "cricca": false}',
-        '{"type": "trump", "trump": 1.0, "cricca": false}',
-        '{"type": "trump", "trump": 1, "cricca": 0}',
-        '{"type": "trump", "trump": 9, "cricca": false}',
+        '{"move": 0, "type": "other"}',
+        '{"move": 0, "type": "card"}',
+        '{"move": 0, "type": "card", "card": "0"}',
+        '{"move": 0, "type": "card", "card": null}',
+        '{"move": 0, "type": "card", "card": [0]}',
+        '{"move": 0, "type": "trump", "trump": 1}',
+        '{"move": 0, "type": "trump", "trump": true, "cricca": false}',
+        '{"move": 0, "type": "trump", "trump": 1.0, "cricca": false}',
+        '{"move": 0, "type": "trump", "trump": 1, "cricca": 0}',
+        '{"move": 0, "type": "trump", "trump": 9, "cricca": false}',
     ],
 )
 def test_bad_messages_are_refused_and_keep_the_hand(text):
     table = Table(deal(np.random.default_rng(8)), 0, [None] * NUM_PLAYERS)
     before = table.state
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError) as error:
         apply_message(table, 0, text)
+    assert ("out of date" in str(error.value)) == (text == "{}")
     assert table.state == before
 
 
@@ -186,5 +187,30 @@ def test_card_written_as_a_decimal_is_refused():
     before = table.state
     card = legal_plays(table.state)[0]
     with pytest.raises(ValueError, match="Unknown message"):
-        apply_message(table, 0, json.dumps({"type": "card", "card": float(card)}))
+        apply_message(table, 0, json.dumps({"move": 1, "type": "card", "card": float(card)}))
     assert table.state == before
+
+
+def test_a_second_quick_click_is_not_taken_as_the_next_card():
+    table = Table(deal(np.random.default_rng(10)), 0, [None] * NUM_PLAYERS)
+    table.choose_trump(0, 0, False)
+    clicks = [
+        json.dumps({"move": table.move(), "type": "card", "card": card})
+        for card in legal_plays(table.state)[-2:]
+    ]
+    apply_message(table, 0, clicks[1])
+    while table.turn() != 0:
+        table.play_card(table.turn(), legal_plays(table.state)[0])
+    before = table.state
+    with pytest.raises(ValueError, match="out of date"):
+        apply_message(table, 0, clicks[0])
+    assert table.state == before
+
+
+def test_move_grows_by_one_with_each_action():
+    rng = np.random.default_rng(11)
+    table = Table(deal(rng), 0, [FixedTrumpAgent(RandomAgent(rng))] * NUM_PLAYERS)
+    moves = [table.move()]
+    while table.step_agent():
+        moves.append(table.move())
+    assert moves == list(range(NUM_CARDS + 2))
