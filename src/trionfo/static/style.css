@@ -1,8 +1,20 @@
-/* Cards are twice as tall as wide. They have no index in the corners, so they never overlap. */
+/* Cards are twice as tall as wide. They have no index in the corners, so they never overlap.
+   Heights are in dvh, the part of the screen the browser's bars leave free. */
 :root {
-  --hand: min(18vw, 10.4vh);
-  --played: min(16vw, 7.7vh);
+  /* Width of a card in the hand while choosing, and of a card on the table. The second takes what
+     the first leaves: 186px are for the bar, the partner, the status line and the margins. */
+  --hand: min(18vw, 9.8dvh);
+  --rows: 4;  /* Height of the hand, in card widths. */
+  --free: calc(100dvh - 186px - env(safe-area-inset-bottom) - var(--rows) * var(--hand));
+  --played: min(16vw, var(--free) / 4, 100px);
   --gold: #f3c74f;
+}
+
+/* Declared as a length, so that a change of size is gradual. */
+@property --size {
+  syntax: "<length>";
+  inherits: true;
+  initial-value: 0px;
 }
 
 * { box-sizing: border-box; }
@@ -34,8 +46,9 @@ header {
   display: flex;
   align-items: center;
   gap: 12px;
-  min-height: 44px;
-  padding: 6px 12px;
+  flex: none;
+  height: 48px;
+  padding: 0 12px;
   background: rgb(0 0 0 / 25%);
   font-size: 14px;
 }
@@ -132,20 +145,32 @@ main {
   gap: 6px;
   justify-content: center;
   align-content: flex-start;
-  width: calc(var(--hand) * 5 + 24px);
-  height: calc(var(--hand) * 4 + 6px);
-  margin: 0 auto max(8px, env(safe-area-inset-bottom));
+  flex: none;
+  --size: calc(var(--hand) * 0.7);
+  transition: --size 0.25s;
+  width: calc(var(--size) * 5 + 24px);
+  height: calc(var(--size) * var(--rows) + 6px);
+  margin: 0 auto calc(8px + env(safe-area-inset-bottom));
 }
-#hand button { padding: 0; background: none; width: var(--hand); height: calc(var(--hand) * 2); }
+#hand.choosing { --size: var(--hand); }
+#hand button { padding: 0; background: none; width: var(--size); height: calc(var(--size) * 2); }
 #hand button:disabled { opacity: 1; }
 .playing button:disabled .card { filter: brightness(0.5); }
 #hand button:enabled .card { box-shadow: 0 0 0 3px var(--gold), 0 2px 6px #000; }
 
 /* Wide screens: the ten cards of the hand in one row. */
 @media (min-aspect-ratio: 1/1) {
-  :root { --hand: min(8.6vw, 15vh, 110px); --played: min(9vw, 11.5vh, 100px); }
-  #hand { width: calc(var(--hand) * 10 + 54px); height: calc(var(--hand) * 2); }
+  :root { --hand: min(8.6vw, 15dvh, 110px); --rows: 2; }
+  #hand { width: calc(var(--size) * 10 + 54px); }
   .player { font-size: 15px; }
+}
+/* A phone on its side is too low for a cross: the played cards stay in a row. */
+@media (min-aspect-ratio: 1/1) and (max-height: 500px) {
+  :root { --played: min(var(--free) / 2 + 18px, 70px); }
+  /* Not display: none, because the partner's cards still start their movement from there. */
+  #player2 .backs { position: absolute; visibility: hidden; }
+  #trick { grid-template: "left top bottom right" auto / auto auto auto auto; }
+  #slot1, #slot3 { margin: 0; }
 }
 @media (hover: hover) {
   #hand button:enabled:hover { transform: translateY(-6px); }

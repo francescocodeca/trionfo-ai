@@ -15,6 +15,9 @@ let socket;
 let isHost = false;
 let choosing = false;  // Whether this page is still without a seat.
 let changingSeats = false;  // Whether the host has opened the seats in the middle of a match.
+const TRICK_TIME = 1800;  // Milliseconds a finished trick stays on the table.
+let collected = null;  // Move at which the last trick was taken away.
+let collecting;  // Timer that takes it away.
 let last = null;  // Last message drawn, to draw it again when changingSeats changes.
 // Code of the table, from the address; empty until the first visitor gets a new table.
 let code = (new URLSearchParams(location.search).get("room") ?? "").toUpperCase();
@@ -70,23 +73,28 @@ function showPlayers(view, seats) {
     player.classList.toggle("turn", view !== null && view.turn === seat);
     player.classList.toggle("missing", !isPresent(seats[seat]));
     const plate = element("div", "plate", `${PLAYERS[seat]} · ${OCCUPANTS[seats[seat]]}`);
-    const backs = element("div", "backs");
-    for (let i = 0; view !== null && i < view.cards_left[seat]; i++) backs.append(image("back", "", ""));
-    player.replaceChildren(plate, backs);
+    player.replaceChildren(plate);
     if (isHost && (view === null || changingSeats)) {
       // The host has absolute seat 0, so its relative seats are also the absolute ones.
       const person = seats[seat] === "ai";
       player.append(button(person ? "Invite a person" : "Give to the AI",
         () => send({ type: "seat", seat, person }), "small"));
+    } else {
+      const backs = element("div", "backs");
+      for (let i = 0; i < (view?.cards_left[seat] ?? 0); i++) backs.append(image("back", "", ""));
+      player.append(backs);
     }
   }
   byId("seats-button").hidden = !isHost || view === null;
   byId("seats-button").textContent = changingSeats ? "Done" : "Seats";
 }
 
+const isTrickOver = (view) => view !== null && view.trick.length === 0 && view.last_trick !== null
+  && collected !== view.move;
+
 function showTrick(view) {
-  // Between two tricks, keep the last one on the table; who won it is the next to play.
-  const finished = view !== null && view.trick.length === 0 && view.last_trick !== null;
+  // Between two tricks, keep the last one for a while; who won it is the next to play.
+  const finished = isTrickOver(view);
   const [leader, cards] = view === null ? [0, []]
     : finished ? view.last_trick : [view.leader, view.trick];
   byId("trick").classList.toggle("old", finished);
@@ -115,6 +123,7 @@ function showHand(view) {
     return node;
   });
   byId("hand").replaceChildren(...cards);
+  byId("hand").classList.toggle("choosing", view?.turn === 0);
   byId("hand").classList.toggle("playing", cards.some((card) => !card.disabled));
 }
 
@@ -170,37 +179,39 @@ function slide(node, from, to, options) {
 
 const seatPlace = (seat) => byId(seat === 0 ? "status" : `player${seat}`).getBoundingClientRect();
 
-// Measure where the last card came from and copy the trick to take away. It runs before drawing the
-// new view, which removes them, and returns the function that moves them after it is drawn.
-function prepareMotion(before, view) {
-  // Only a card just played moves: not a reloaded page, nor a change of seats.
-  if (!before || !view || before.trump === null || view.move !== before.move + 1) return () => {};
-  if (matchMedia("(prefers-reduced-motion: reduce)").matches) return () => {};
-  const seat = before.turn;
-  const card = view.trick.length ? view.trick.at(-1) : view.last_trick[1].at(-1);
-  const inHand = byId("hand").querySelector(`[data-card="${card}"]`);
-  const from = (inHand ?? byId(`player${seat}`).querySelector(".backs img:last-child"))
-    ?.getBoundingClientRect();
+const isStill = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
 
-  // The card opens a trick: the previous one goes to who won it, who is the one playing now.
-  const taken = view.trick.length !== 1 ? [] : [...document.querySelectorAll(".slot .card")];
-  const copies = taken.map((node) => {
+// Move copies of the cards on the table to who won them; the real ones are removed by showTrick.
+function takeTrick(seat) {
+  if (isStill()) return;
+  const winner = seatPlace(seat);
+  for (const node of document.querySelectorAll(".slot .card")) {
     const place = node.getBoundingClientRect();
     const copy = node.cloneNode();
     copy.classList.add("taken");
     copy.style.cssText = `left:${place.left}px;top:${place.top}px;width:${place.width}px;height:${place.height}px`;
-    return [copy, place];
-  });
+    document.body.append(copy);
+    const x = winner.left + winner.width / 2 - place.left - place.width / 2;
+    const y = winner.top + winner.height / 2 - place.top - place.height / 2;
+    copy.animate([{}, { transform: `translate(${x}px, ${y}px) scale(0.3)`, opacity: 0 }],
+      { duration: 500, easing: "ease-in" }).finished.finally(() => copy.remove());
+  }
+}
 
+// Measure where the last card came from. It runs before drawing the new view, which removes that
+// card, and returns the function that moves it after it is drawn.
+function prepareMotion(before, view) {
+  // Only a card just played moves: not a reloaded page, nor a change of seats.
+  if (!before || !view || before.trump === null || view.move !== before.move + 1) return () => {};
+  const seat = before.turn;
+  // The card opens a trick: if the previous one is still there, it goes to who is playing now.
+  if (view.trick.length === 1) takeTrick(seat);
+  if (isStill()) return () => {};
+  const card = view.trick.length ? view.trick.at(-1) : view.last_trick[1].at(-1);
+  const inHand = byId("hand").querySelector(`[data-card="${card}"]`);
+  const from = (inHand ?? byId(`player${seat}`).querySelector(".backs img:last-child"))
+    ?.getBoundingClientRect();
   return () => {
-    const winner = seatPlace(seat);
-    for (const [copy, place] of copies) {
-      document.body.append(copy);
-      const x = winner.left + winner.width / 2 - place.left - place.width / 2;
-      const y = winner.top + winner.height / 2 - place.top - place.height / 2;
-      copy.animate([{}, { transform: `translate(${x}px, ${y}px) scale(0.3)`, opacity: 0 }],
-        { duration: 500, easing: "ease-in" }).finished.finally(() => copy.remove());
-    }
     const node = byId(`slot${seat}`).firstElementChild;
     if (from && node) {
       slide(node, from, node.getBoundingClientRect(), { duration: 350, easing: "ease-out" });
@@ -219,6 +230,16 @@ function show(view, seats) {
   showStatus(statusText(view, seats), view?.turn === 0);
   showPanel(panelParts(view, seats), view?.trump_choices.length ? "" : "low");
   move();
+
+  // The last trick of a hand stays, next to the result.
+  clearTimeout(collecting);
+  if (isTrickOver(view) && view.turn !== null) {
+    collecting = setTimeout(() => {
+      takeTrick(view.turn);
+      collected = view.move;
+      showTrick(view);
+    }, TRICK_TIME);
+  }
 }
 
 byId("seats-button").onclick = () => {
@@ -263,6 +284,7 @@ function connect() {
 
 function clearTable(status, panel = []) {
   last = null;
+  clearTimeout(collecting);
   for (const id of ["player1", "player2", "player3", "hand"]) byId(id).replaceChildren();
   showTrick(null);
   showBar(null);
