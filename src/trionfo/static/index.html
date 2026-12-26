@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Trionfo</title>
+<style>
+  body { font: 16px system-ui, sans-serif; max-width: 640px; margin: 0 auto; padding: 12px; }
+  #trick { display: grid; grid-template: "a top b" 80px "left c right" 80px "d me e" 80px / 1fr 1fr 1fr; }
+  #trick div { text-align: center; }
+  button { font: inherit; padding: 10px; margin: 3px; }
+  #status { font-weight: bold; min-height: 1.5em; }
+</style>
+</head>
+<body>
+<p id="status">Connecting...</p>
+<p id="info"></p>
+<div id="trick">
+  <div id="seat0" style="grid-area: me"></div>
+  <div id="seat1" style="grid-area: right"></div>
+  <div id="seat2" style="grid-area: top"></div>
+  <div id="seat3" style="grid-area: left"></div>
+</div>
+<div id="choices"></div>
+<div id="hand"></div>
+<script>
+// Same order as SUIT_NAMES and RANK_NAMES in cards.py; a test compares them.
+const SUITS = ["denari", "coppe", "spade", "bastoni"];
+const RANKS = ["4", "5", "6", "7", "Fante", "Cavallo", "Re", "Asso", "2", "3"];
+// Seats are relative to this player, in play order: 1 plays next, 2 is the partner.
+const PLAYERS = ["You", "Right", "Partner", "Left"];
+
+const byId = (id) => document.getElementById(id);
+const cardName = (card) => `${RANKS[card % 10]} di ${SUITS[Math.floor(card / 10)]}`;
+let socket;
+
+function addButton(parent, text, enabled, action) {
+  const button = document.createElement("button");
+  button.textContent = text;
+  button.disabled = !enabled;
+  button.onclick = () => socket.send(JSON.stringify(action));
+  parent.append(button);
+}
+
+function statusText(view) {
+  if (view.cancelled) return "Hand cancelled";
+  if (view.points) return `Hand over: you ${view.points[0]}, opponents ${view.points[1]}`;
+  if (view.turn !== 0) return `Waiting for: ${PLAYERS[view.turn]}`;
+  return view.trump === null ? "Choose trump" : "Your turn";
+}
+
+function show(view) {
+  byId("status").textContent = statusText(view);
+  const cricca = view.cricca ? " with cricca" : "";
+  byId("info").textContent = view.trump === null ? ""
+    : `Trump: ${SUITS[view.trump]}${cricca}, chosen by: ${PLAYERS[view.chooser]}`;
+
+  // Between two tricks, keep the last one on the table.
+  const finished = view.trick.length === 0 && view.last_trick !== null;
+  const [leader, cards] = finished ? view.last_trick : [view.leader, view.trick];
+  PLAYERS.forEach((name, seat) => {
+    const card = cards[(seat - leader + 4) % 4];
+    byId(`seat${seat}`).textContent = card === undefined ? name : `${name}: ${cardName(card)}`;
+  });
+
+  const move = view.move;
+  byId("choices").replaceChildren();
+  for (const [trump, cricca] of view.trump_choices) {
+    const text = SUITS[trump] + (cricca ? " + cricca" : "");
+    addButton(byId("choices"), text, true, { move, type: "trump", trump, cricca });
+  }
+  if (view.can_cancel) addButton(byId("choices"), "Cancel the hand", true, { move, type: "cancel" });
+
+  byId("hand").replaceChildren();
+  for (const card of view.hand) {
+    addButton(byId("hand"), cardName(card), view.legal_cards.includes(card),
+      { move, type: "card", card });
+  }
+}
+
+function connect() {
+  const seat = new URLSearchParams(location.search).get("seat") ?? "0";
+  const scheme = location.protocol === "https:" ? "wss" : "ws";
+  socket = new WebSocket(`${scheme}://${location.host}/ws/${seat}`);
+  socket.onmessage = (event) => {
+    const message = JSON.parse(event.data);
+    if (message.view) show(message.view);
+  };
+  socket.onclose = (event) => {
+    // 1000: this seat was opened in another page, so trying again would steal it back.
+    const replaced = event.code === 1000;
+    byId("status").textContent = replaced ? "Seat opened in another page" : "Reconnecting...";
+    if (!replaced) setTimeout(connect, 2000);
+  };
+}
+
+connect();
+</script>
+</body>
+</html>

@@ -1,6 +1,8 @@
 """Tests for the web server, with simulated connections."""
 
 import asyncio
+import json
+import re
 
 import numpy as np
 import pytest
@@ -8,7 +10,7 @@ from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
 from trionfo.agents import FixedTrumpAgent, HeuristicAgent
-from trionfo.cards import NUM_PLAYERS, deal
+from trionfo.cards import NUM_PLAYERS, RANK_NAMES, SUIT_NAMES, deal
 from trionfo.server import Room, create_app
 from trionfo.table import Table
 
@@ -140,3 +142,12 @@ def test_seats_of_agents_and_unknown_seats_are_closed(make_client, seat):
     with pytest.raises(WebSocketDisconnect):
         with client.websocket_connect(f"/ws/{seat}"):
             pass
+
+
+def test_page_is_served_and_names_the_cards_as_the_engine_does(make_client):
+    client, _ = make_client({0})
+    response = client.get("/")
+    assert response.status_code == 200
+    names = {k: json.loads(v) for k, v in re.findall(r"const (\w+) = (\[.*\]);", response.text)}
+    assert names["SUITS"] == list(SUIT_NAMES)
+    assert names["RANKS"] == list(RANK_NAMES)

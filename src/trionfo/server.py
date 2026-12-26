@@ -2,14 +2,17 @@
 
 import asyncio
 from contextlib import suppress
+from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse
 
 from trionfo.table import Table, apply_message, player_view
 
 # Close code for a connection that breaks the rules of the server (RFC 6455).
 POLICY_VIOLATION = 1008
+PAGE = Path(__file__).parent / "static" / "index.html"
 
 
 async def _send(socket: WebSocket, message: dict[str, Any]) -> None:
@@ -110,9 +113,13 @@ def create_app(room: Room) -> FastAPI:
         room: Room to serve.
 
     Returns:
-        The application, with the address /ws/{seat} for the connection of each person.
+        The application: the page at /, and /ws/{seat} for the connection of each person.
     """
     app = FastAPI()
+
+    @app.get("/")
+    async def page() -> FileResponse:
+        return FileResponse(PAGE)
 
     @app.websocket("/ws/{seat}")
     async def connect(socket: WebSocket, seat: int) -> None:
