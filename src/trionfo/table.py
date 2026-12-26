@@ -1,5 +1,6 @@
 """Table where people and agents play a hand together, one action at a time."""
 
+import json
 from collections.abc import Sequence
 from typing import Any
 
@@ -179,3 +180,32 @@ def player_view(table: Table, seat: int) -> dict[str, Any]:
         "cancelled": state.cancelled,
         "points": None if points is None else (points[seat % 2], points[1 - seat % 2]),
     }
+
+
+def apply_message(table: Table, seat: int, text: str) -> None:
+    """Take the action written in a message from the page of one player.
+
+    The message is a JSON object: {"type": "card", "card": 12}, or {"type": "trump", "trump": 1,
+    "cricca": false}, or {"type": "cancel"}. It comes from outside, so nothing in it is trusted;
+    the seat is not read from it but given by the server, which knows whose connection it is.
+
+    Args:
+        table: Table with the hand in progress.
+        seat: Absolute seat of the player who sent the message.
+        text: The message as received.
+
+    Raises:
+        ValueError: If the message is not one of the three above, or the action is not allowed
+            now; the hand is left as it was.
+    """
+    message = json.loads(text)
+    # type(...) is int, because True == 1 and 12.0 == 12 would pass the checks of legality.
+    match message:
+        case {"type": "card", "card": card} if type(card) is int:
+            table.play_card(seat, card)
+        case {"type": "trump", "trump": trump, "cricca": bool(cricca)} if type(trump) is int:
+            table.choose_trump(seat, trump, cricca)
+        case {"type": "cancel"}:
+            table.cancel(seat)
+        case _:
+            raise ValueError("Unknown message")

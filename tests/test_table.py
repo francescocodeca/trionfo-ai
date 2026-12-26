@@ -10,7 +10,7 @@ from trionfo.agents import CancelRuleAgent, FixedTrumpAgent, HeuristicAgent, Ran
 from trionfo.cards import NUM_CARDS, NUM_PLAYERS, deal
 from trionfo.game import can_cancel, cancellable_deal, hand_points, legal_plays, new_hand
 from trionfo.play import play_hand
-from trionfo.table import Table, player_view
+from trionfo.table import Table, apply_message, player_view
 
 
 def test_table_of_agents_plays_the_same_hand_as_play_hand():
@@ -137,3 +137,54 @@ def test_view_shows_the_last_trick_and_the_points_of_each_side():
         (ours, theirs),
         (theirs, ours),
     ] * 2
+
+
+def test_messages_take_the_same_actions_as_the_methods():
+    table = Table(deal(np.random.default_rng(7)), 0, [None] * NUM_PLAYERS)
+    apply_message(table, 0, '{"type": "trump", "trump": 2, "cricca": false}')
+    assert (table.state.trump, table.state.cricca) == (2, False)
+    card = legal_plays(table.state)[0]
+    apply_message(table, 0, json.dumps({"type": "card", "card": card}))
+    assert table.state.trick == (card,)
+
+    poor = Table(cancellable_deal(np.random.default_rng(7), 0), 0, [None] * NUM_PLAYERS)
+    apply_message(poor, 0, '{"type": "cancel"}')
+    assert poor.state.cancelled
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "",
+        "not json",
+        "3",
+        "[]",
+        "{}",
+        '{"type": "other"}',
+        '{"type": "card"}',
+        '{"type": "card", "card": "0"}',
+        '{"type": "card", "card": null}',
+        '{"type": "card", "card": [0]}',
+        '{"type": "trump", "trump": 1}',
+        '{"type": "trump", "trump": true, "cricca": false}',
+        '{"type": "trump", "trump": 1.0, "cricca": false}',
+        '{"type": "trump", "trump": 1, "cricca": 0}',
+        '{"type": "trump", "trump": 9, "cricca": false}',
+    ],
+)
+def test_bad_messages_are_refused_and_keep_the_hand(text):
+    table = Table(deal(np.random.default_rng(8)), 0, [None] * NUM_PLAYERS)
+    before = table.state
+    with pytest.raises(ValueError):
+        apply_message(table, 0, text)
+    assert table.state == before
+
+
+def test_card_written_as_a_decimal_is_refused():
+    table = Table(deal(np.random.default_rng(9)), 0, [None] * NUM_PLAYERS)
+    table.choose_trump(0, 0, False)
+    before = table.state
+    card = legal_plays(table.state)[0]
+    with pytest.raises(ValueError, match="Unknown message"):
+        apply_message(table, 0, json.dumps({"type": "card", "card": float(card)}))
+    assert table.state == before
