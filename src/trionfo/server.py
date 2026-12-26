@@ -78,7 +78,8 @@ class Room:
         table: Table with the hand in progress.
         agent: Agent that takes every seat without a person.
         started: Whether the host has started the match; before, nobody sees any card.
-        delay: Seconds to wait before each action of an agent, so that people can follow.
+        delay: Seconds to wait before an action of an agent, so that people can follow; double
+            after a trick is over.
         sockets: Open connection of each connected person, by absolute seat.
         tokens: Secret of the browser that took each seat, by absolute seat.
         last_used: Time of the last connection or disconnection, from time.monotonic.
@@ -202,7 +203,9 @@ class Room:
             return
         people = self.people()
         while self.table.turn() not in people | {None} and people <= self.sockets.keys():
-            await asyncio.sleep(self.delay)
+            # Twice as long after a trick, or its last card would be covered too soon.
+            trick_over = self.table.state.past_tricks and not self.table.state.trick
+            await asyncio.sleep(2 * self.delay if trick_over else self.delay)
             self.table.step_agent()
             await self.send_views()
 

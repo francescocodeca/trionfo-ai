@@ -108,8 +108,12 @@ function showBar(view) {
 }
 
 function showHand(view) {
-  const cards = (view?.hand ?? []).map((card) => button(image(card, "card", cardName(card)),
-    () => send({ move: view.move, type: "card", card }), "", view.legal_cards.includes(card)));
+  const cards = (view?.hand ?? []).map((card) => {
+    const node = button(image(card, "card", cardName(card)),
+      () => send({ move: view.move, type: "card", card }), "", view.legal_cards.includes(card));
+    node.dataset.card = card;
+    return node;
+  });
   byId("hand").replaceChildren(...cards);
   byId("hand").classList.toggle("playing", cards.some((card) => !card.disabled));
 }
@@ -156,7 +160,56 @@ function panelParts(view, seats) {
   return invite;
 }
 
+// Slide an element between the places of two others; it ends where it already is on the page.
+function slide(node, from, to, options) {
+  const x = from.left + from.width / 2 - to.left - to.width / 2;
+  const y = from.top + from.height / 2 - to.top - to.height / 2;
+  const start = { transform: `translate(${x}px, ${y}px) scale(${from.width / to.width})` };
+  return node.animate([start, { transform: "none" }], options);
+}
+
+const seatPlace = (seat) => byId(seat === 0 ? "status" : `player${seat}`).getBoundingClientRect();
+
+// Measure where the last card came from and copy the trick to take away. It runs before drawing the
+// new view, which removes them, and returns the function that moves them after it is drawn.
+function prepareMotion(before, view) {
+  // Only a card just played moves: not a reloaded page, nor a change of seats.
+  if (!before || !view || before.trump === null || view.move !== before.move + 1) return () => {};
+  if (matchMedia("(prefers-reduced-motion: reduce)").matches) return () => {};
+  const seat = before.turn;
+  const card = view.trick.length ? view.trick.at(-1) : view.last_trick[1].at(-1);
+  const inHand = byId("hand").querySelector(`[data-card="${card}"]`);
+  const from = (inHand ?? byId(`player${seat}`).querySelector(".backs img:last-child"))
+    ?.getBoundingClientRect();
+
+  // The card opens a trick: the previous one goes to who won it, who is the one playing now.
+  const taken = view.trick.length !== 1 ? [] : [...document.querySelectorAll(".slot .card")];
+  const copies = taken.map((node) => {
+    const place = node.getBoundingClientRect();
+    const copy = node.cloneNode();
+    copy.classList.add("taken");
+    copy.style.cssText = `left:${place.left}px;top:${place.top}px;width:${place.width}px;height:${place.height}px`;
+    return [copy, place];
+  });
+
+  return () => {
+    const winner = seatPlace(seat);
+    for (const [copy, place] of copies) {
+      document.body.append(copy);
+      const x = winner.left + winner.width / 2 - place.left - place.width / 2;
+      const y = winner.top + winner.height / 2 - place.top - place.height / 2;
+      copy.animate([{}, { transform: `translate(${x}px, ${y}px) scale(0.3)`, opacity: 0 }],
+        { duration: 500, easing: "ease-in" }).finished.finally(() => copy.remove());
+    }
+    const node = byId(`slot${seat}`).firstElementChild;
+    if (from && node) {
+      slide(node, from, node.getBoundingClientRect(), { duration: 350, easing: "ease-out" });
+    }
+  };
+}
+
 function show(view, seats) {
+  const move = prepareMotion(last?.[0], view);
   last = [view, seats];
   if (view === null) changingSeats = false;
   showPlayers(view, seats);
@@ -165,6 +218,7 @@ function show(view, seats) {
   showHand(view);
   showStatus(statusText(view, seats), view?.turn === 0);
   showPanel(panelParts(view, seats), view?.trump_choices.length ? "" : "low");
+  move();
 }
 
 byId("seats-button").onclick = () => {
@@ -208,6 +262,7 @@ function connect() {
 }
 
 function clearTable(status, panel = []) {
+  last = null;
   for (const id of ["player1", "player2", "player3", "hand"]) byId(id).replaceChildren();
   showTrick(null);
   showBar(null);
@@ -257,3 +312,6 @@ async function openTable() {
 if (!code) openTable();
 else if (localStorage.getItem(storageKey())) connect();
 else chooseSeat();
+
+// Load every card now, or the first time each one is played it would appear late.
+for (let card = 0; card < 40; card++) new Image().src = `/static/cards/${card}.webp`;
