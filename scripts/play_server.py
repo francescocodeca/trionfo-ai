@@ -1,10 +1,10 @@
-"""Play one hand of Trionfo in the browser with the trained agent at the empty seats.
+"""Play Trionfo in the browser, with the trained agent at the seats without a person.
 
-It needs the weights written by export_weights.py. Each person opens the address printed for its
-seat; with --host 0.0.0.0 the devices on the same network can connect too.
+It needs the weights written by export_weights.py. With --host 0.0.0.0 the devices on the same
+network can connect too.
 
 Usage:
-    python scripts/play_server.py --people 0 2
+    python scripts/play_server.py
 """
 
 import argparse
@@ -17,7 +17,7 @@ from trionfo.agents import Agent, CancelModelAgent, QAgent
 from trionfo.cards import NUM_PLAYERS, deal
 from trionfo.game import first_chooser
 from trionfo.numpy_q import load_numpy_q
-from trionfo.server import Room, create_app
+from trionfo.server import Lobby, create_app
 from trionfo.table import Table
 
 CHECKPOINTS = Path(__file__).resolve().parents[1] / "checkpoints"
@@ -40,16 +40,25 @@ def trained_agent() -> Agent:
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--people", type=int, nargs="+", default=[0], choices=range(NUM_PLAYERS))
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8000)
     args = parser.parse_args()
 
     agent = trained_agent()
-    hands = deal(np.random.default_rng())
-    seats = [None if seat in args.people else agent for seat in range(NUM_PLAYERS)]
-    app = create_app(Room(Table(hands, first_chooser(hands), seats)))
+    rng = np.random.default_rng()
+
+    def make_table(people: set[int]) -> Table:
+        """Deal a hand; the holder of the 4 of denari chooses trump."""
+        hands = deal(rng)
+        seats = [None if seat in people else agent for seat in range(NUM_PLAYERS)]
+        return Table(hands, first_chooser(hands), seats)
+
     address = "ADDRESS-OF-THIS-COMPUTER" if args.host == "0.0.0.0" else args.host
-    for seat in sorted(set(args.people)):
-        print(f"Seat {seat}: http://{address}:{args.port}/?seat={seat}", flush=True)
-    uvicorn.run(app, host=args.host, port=args.port, ws_max_size=MAX_MESSAGE, log_level="warning")
+    print(f"Open http://{address}:{args.port}", flush=True)
+    uvicorn.run(
+        create_app(Lobby(make_table)),
+        host=args.host,
+        port=args.port,
+        ws_max_size=MAX_MESSAGE,
+        log_level="warning",
+    )

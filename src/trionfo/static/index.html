@@ -13,7 +13,8 @@
 </style>
 </head>
 <body>
-<p id="status">Connecting...</p>
+<p id="status"></p>
+<p id="room"></p>
 <p id="info"></p>
 <div id="trick">
   <div id="seat0" style="grid-area: me"></div>
@@ -33,14 +34,18 @@ const PLAYERS = ["You", "Right", "Partner", "Left"];
 const byId = (id) => document.getElementById(id);
 const cardName = (card) => `${RANKS[card % 10]} di ${SUITS[Math.floor(card / 10)]}`;
 let socket;
+// Code of the table, from the address; empty on the first page.
+const code = (new URLSearchParams(location.search).get("room") ?? "").toUpperCase();
 
-function addButton(parent, text, enabled, action) {
+function addButton(parent, text, enabled, onclick) {
   const button = document.createElement("button");
   button.textContent = text;
   button.disabled = !enabled;
-  button.onclick = () => socket.send(JSON.stringify(action));
+  button.onclick = onclick;
   parent.append(button);
 }
+
+const sender = (action) => () => socket.send(JSON.stringify(action));
 
 function statusText(view) {
   if (view.cancelled) return "Hand cancelled";
@@ -67,21 +72,35 @@ function show(view) {
   byId("choices").replaceChildren();
   for (const [trump, cricca] of view.trump_choices) {
     const text = SUITS[trump] + (cricca ? " + cricca" : "");
-    addButton(byId("choices"), text, true, { move, type: "trump", trump, cricca });
+    addButton(byId("choices"), text, true, sender({ move, type: "trump", trump, cricca }));
   }
-  if (view.can_cancel) addButton(byId("choices"), "Cancel the hand", true, { move, type: "cancel" });
+  if (view.can_cancel) {
+    addButton(byId("choices"), "Cancel the hand", true, sender({ move, type: "cancel" }));
+  }
 
   byId("hand").replaceChildren();
   for (const card of view.hand) {
     addButton(byId("hand"), cardName(card), view.legal_cards.includes(card),
-      { move, type: "card", card });
+      sender({ move, type: "card", card }));
   }
 }
 
-function connect() {
-  const seat = new URLSearchParams(location.search).get("seat") ?? "0";
+// The seat and its secret stay in this browser, so a reloaded page finds its place again.
+function sit(room, seat) {
+  // Not crypto.randomUUID: it is missing on plain http, as when playing over the home network.
+  const token = Array.from(crypto.getRandomValues(new Uint32Array(4))).join("-");
+  localStorage.setItem(`trionfo-${room}`, JSON.stringify({ seat, token }));
+}
+
+async function freeSeats() {
+  const response = await fetch(`/rooms/${encodeURIComponent(code)}`);
+  if (response.status === 404) return null;
+  return (await response.json()).free;
+}
+
+function connect({ seat, token }) {
   const scheme = location.protocol === "https:" ? "wss" : "ws";
-  socket = new WebSocket(`${scheme}://${location.host}/ws/${seat}`);
+  socket = new WebSocket(`${scheme}://${location.host}/ws/${code}/${seat}?token=${token}`);
   socket.onmessage = (event) => {
     const message = JSON.parse(event.data);
     if (message.view) show(message.view);
@@ -90,11 +109,67 @@ function connect() {
     // 1000: this seat was opened in another page, so trying again would steal it back.
     const replaced = event.code === 1000;
     byId("status").textContent = replaced ? "Seat opened in another page" : "Reconnecting...";
-    if (!replaced) setTimeout(connect, 2000);
+    if (!replaced) setTimeout(enterRoom, 2000);
   };
 }
 
-connect();
+async function openRoom(people) {
+  const response = await fetch("/rooms", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ people }),
+  });
+  const answer = await response.json();
+  if (!response.ok) {
+    byId("status").textContent = answer.detail;
+    return;
+  }
+  sit(answer.code, 0);
+  location.search = `?room=${answer.code}`;
+}
+
+function showHome() {
+  byId("status").textContent = "New table: who sits at the other seats?";
+  // Whoever opens the table takes seat 0, so relative and absolute seats are the same here.
+  const people = new Set([0]);
+  for (const seat of [1, 2, 3]) {
+    addButton(byId("choices"), `${PLAYERS[seat]}: AI`, true, (event) => {
+      if (!people.delete(seat)) people.add(seat);
+      event.target.textContent = `${PLAYERS[seat]}: ${people.has(seat) ? "person" : "AI"}`;
+    });
+  }
+  addButton(byId("hand"), "Open the table", true, () => openRoom([...people]));
+}
+
+async function enterRoom() {
+  let free;
+  try {
+    free = await freeSeats();
+  } catch {
+    setTimeout(enterRoom, 2000);  // The server cannot be reached: keep trying.
+    return;
+  }
+  byId("choices").replaceChildren();
+  const seated = localStorage.getItem(`trionfo-${code}`);
+  if (free === null) {
+    byId("status").textContent = "This table does not exist any more";
+  } else if (seated !== null) {
+    connect(JSON.parse(seated));
+  } else {
+    byId("status").textContent = free.length ? "Choose a seat" : "This table is full";
+    for (const seat of free) {
+      addButton(byId("choices"), `Seat ${seat + 1} (plays with seat ${((seat + 2) % 4) + 1})`, true,
+        () => { sit(code, seat); enterRoom(); });
+    }
+  }
+}
+
+if (code) {
+  byId("room").textContent = `Table ${code}: send the address of this page to the other people`;
+  enterRoom();
+} else {
+  showHome();
+}
 </script>
 </body>
 </html>

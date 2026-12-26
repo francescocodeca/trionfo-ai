@@ -1,18 +1,25 @@
 """Web server that lets people play at a table from their browsers, over WebSockets."""
 
 import asyncio
+import secrets
+import time
+from collections.abc import Callable
 from contextlib import suppress
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse
+from pydantic import BaseModel, Field
 
 from trionfo.table import Table, apply_message, player_view
 
 # Close code for a connection that breaks the rules of the server (RFC 6455).
 POLICY_VIOLATION = 1008
 PAGE = Path(__file__).parent / "static" / "index.html"
+# Letters and digits of the room codes, without those easily confused: I, L, O, 0 and 1.
+CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
+CODE_LENGTH = 5
 
 
 async def _send(socket: WebSocket, message: dict[str, Any]) -> None:
@@ -43,6 +50,8 @@ class Room:
         table: Table with the hand in progress.
         delay: Seconds to wait before each action of an agent, so that people can follow.
         sockets: Open connection of each connected person, by absolute seat.
+        tokens: Secret of the browser that took each seat, by absolute seat.
+        last_used: Time of the last connection or disconnection, from time.monotonic.
         lock: Held while the hand changes, so that two connections never change it together.
     """
 
@@ -56,7 +65,29 @@ class Room:
         self.table = table
         self.delay = delay
         self.sockets: dict[int, WebSocket] = {}
+        self.tokens: dict[int, str] = {}
+        self.last_used = time.monotonic()
         self.lock = asyncio.Lock()
+
+    def people(self) -> set[int]:
+        """Return the absolute seats reserved to people."""
+        return {seat for seat, agent in enumerate(self.table.agents) if agent is None}
+
+    def claim(self, seat: int, token: str) -> bool:
+        """Take a seat, or take it back after a page is reloaded.
+
+        The first token to ask for a seat owns it for as long as the room exists.
+
+        Args:
+            seat: Absolute seat asked for.
+            token: Secret chosen by the browser, never sent to the other players.
+
+        Returns:
+            True if the seat is reserved to people and now belongs to this token.
+        """
+        if seat not in self.people() or not token:
+            return False
+        return self.tokens.setdefault(seat, token) == token
 
     async def send_views(self) -> None:
         """Send to each connected person the view of its own seat, and only that one."""
@@ -65,7 +96,7 @@ class Room:
 
     async def run_agents(self) -> None:
         """Let the agents act until a person must, waiting while someone is not connected."""
-        people = {seat for seat, agent in enumerate(self.table.agents) if agent is None}
+        people = self.people()
         while self.table.turn() not in people | {None} and people <= self.sockets.keys():
             await asyncio.sleep(self.delay)
             self.table.step_agent()
@@ -83,6 +114,7 @@ class Room:
         """
         old = self.sockets.get(seat)
         self.sockets[seat] = socket
+        self.last_used = time.monotonic()
         try:
             if old is not None:
                 await _close(old)
@@ -104,16 +136,84 @@ class Room:
         finally:
             if self.sockets.get(seat) is socket:
                 del self.sockets[seat]
+            self.last_used = time.monotonic()
 
 
-def create_app(room: Room) -> FastAPI:
-    """Build the web application serving one room.
+class Lobby:
+    """The open rooms, each with the code people use to find it.
+
+    Attributes:
+        make_table: Function that deals a hand, given the absolute seats of the people.
+        delay: Seconds each room waits before an action of an agent.
+        max_rooms: Most rooms open together, so that nobody can fill the memory of the server.
+        max_idle: Seconds after which a room with nobody connected may be removed.
+        rooms: Open rooms, by code.
+    """
+
+    def __init__(
+        self,
+        make_table: Callable[[set[int]], Table],
+        delay: float = 1.0,
+        max_rooms: int = 200,
+        max_idle: float = 3600.0,
+    ) -> None:
+        """Start without rooms.
+
+        Args:
+            make_table: Function that deals a hand, given the absolute seats of the people.
+            delay: Seconds each room waits before an action of an agent.
+            max_rooms: Most rooms open together.
+            max_idle: Seconds after which a room with nobody connected may be removed.
+        """
+        self.make_table = make_table
+        self.delay = delay
+        self.max_rooms = max_rooms
+        self.max_idle = max_idle
+        self.rooms: dict[str, Room] = {}
+
+    def open_room(self, people: set[int]) -> str:
+        """Open a room, after removing the abandoned ones.
+
+        Args:
+            people: Absolute seats reserved to people; agents play the others.
+
+        Returns:
+            The code of the room, drawn from a generator that cannot be predicted.
+
+        Raises:
+            RuntimeError: If too many rooms are open.
+        """
+        oldest = time.monotonic() - self.max_idle
+        self.rooms = {c: r for c, r in self.rooms.items() if r.sockets or r.last_used > oldest}
+        if len(self.rooms) >= self.max_rooms:
+            raise RuntimeError("Too many open tables")
+        while (code := "".join(secrets.choice(CODE_ALPHABET) for _ in range(CODE_LENGTH))) in (
+            self.rooms
+        ):
+            pass
+        self.rooms[code] = Room(self.make_table(people), self.delay)
+        return code
+
+
+class NewRoom(BaseModel):
+    """Request to open a room.
+
+    Attributes:
+        people: Absolute seats reserved to people, at least one.
+    """
+
+    people: set[Literal[0, 1, 2, 3]] = Field(min_length=1)
+
+
+def create_app(lobby: Lobby) -> FastAPI:
+    """Build the web application.
 
     Args:
-        room: Room to serve.
+        lobby: The rooms to serve, usually none at the start.
 
     Returns:
-        The application: the page at /, and /ws/{seat} for the connection of each person.
+        The application: the page at /, POST /rooms to open a room, GET /rooms/{code} for its
+        seats, and /ws/{code}/{seat}?token=... for the connection of each person.
     """
     app = FastAPI()
 
@@ -121,9 +221,24 @@ def create_app(room: Room) -> FastAPI:
     async def page() -> FileResponse:
         return FileResponse(PAGE)
 
-    @app.websocket("/ws/{seat}")
-    async def connect(socket: WebSocket, seat: int) -> None:
-        if not 0 <= seat < len(room.table.agents) or room.table.agents[seat] is not None:
+    @app.post("/rooms")
+    async def open_room(request: NewRoom) -> dict[str, str]:
+        try:
+            return {"code": lobby.open_room(set(request.people))}
+        except RuntimeError as error:
+            raise HTTPException(503, str(error)) from error
+
+    @app.get("/rooms/{code}")
+    async def seats(code: str) -> dict[str, list[int]]:
+        room = lobby.rooms.get(code)
+        if room is None:
+            raise HTTPException(404, "No table with this code")
+        return {"free": sorted(room.people() - room.tokens.keys())}
+
+    @app.websocket("/ws/{code}/{seat}")
+    async def connect(socket: WebSocket, code: str, seat: int, token: str = "") -> None:
+        room = lobby.rooms.get(code)
+        if room is None or not room.claim(seat, token):
             await socket.close(POLICY_VIOLATION)
             return
         await socket.accept()
