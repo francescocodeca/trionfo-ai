@@ -1,0 +1,21 @@
+# Configuration of the web server on Render (https://render.com/docs/blueprint-spec).
+services:
+  - type: web
+    name: trionfo
+    runtime: python
+    plan: free
+    region: frankfurt
+    # New commits go online only after the tests pass.
+    autoDeployTrigger: checksPass
+    # --no-deps leaves out PyTorch, needed only for training. The weights are in the release.
+    buildCommand: >-
+      pip install -r requirements-server.txt &&
+      pip install --no-deps . &&
+      curl -fsSL --create-dirs --remote-name-all --output-dir checkpoints
+      https://github.com/francescocodeca/trionfo-ai/releases/download/v0.1.0/long_with_chi_200000.npz
+      https://github.com/francescocodeca/trionfo-ai/releases/download/v0.1.0/cancel_head.npz
+    startCommand: python scripts/play_server.py --host 0.0.0.0 --port $PORT
+    healthCheckPath: /
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.16

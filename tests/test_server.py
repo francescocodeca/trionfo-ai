@@ -3,6 +3,8 @@
 import asyncio
 import json
 import re
+import subprocess
+import sys
 
 import numpy as np
 import pytest
@@ -251,3 +253,9 @@ def test_people_are_told_who_is_not_connected(make_room):
             while message["view"]["turn"] != 3:
                 message = first.receive_json()
         assert first.receive_json()["missing"] == [3]
+
+
+def test_server_does_not_need_pytorch():
+    # The free hosting has 512 MB of memory, and render.yaml does not install PyTorch.
+    code = "import sys, trionfo.server, trionfo.numpy_q; sys.exit('torch' in sys.modules)"
+    assert subprocess.run([sys.executable, "-c", code], check=False).returncode == 0

@@ -1,0 +1,5 @@
+# Packages of the web server only: the trained networks run in numpy, without PyTorch.
+numpy==2.5.5
+fastapi==0.168.5
+uvicorn==0.58.0
+websockets==17.4
