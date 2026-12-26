@@ -8,7 +8,14 @@ import pytest
 
 from trionfo.agents import CancelRuleAgent, FixedTrumpAgent, HeuristicAgent, RandomAgent
 from trionfo.cards import NUM_CARDS, NUM_PLAYERS, deal
-from trionfo.game import can_cancel, cancellable_deal, hand_points, legal_plays, new_hand
+from trionfo.game import (
+    can_cancel,
+    cancellable_deal,
+    first_chooser,
+    hand_points,
+    legal_plays,
+    new_hand,
+)
 from trionfo.play import play_hand
 from trionfo.table import Table, apply_message, player_view
 
@@ -214,3 +221,54 @@ def test_move_grows_by_one_with_each_action():
     while table.step_agent():
         moves.append(table.move())
     assert moves == list(range(NUM_CARDS + 2))
+
+
+def test_hands_follow_each_other_until_a_team_wins_the_match():
+    rng = np.random.default_rng(12)
+    agents = [CancelRuleAgent(HeuristicAgent())] * NUM_PLAYERS
+    table = Table(deal(rng), 0, agents, rng)
+    matches = cancelled = 0
+    total = [0, 0]
+    while matches < 20:
+        with pytest.raises(ValueError, match="not over"):
+            table.next_hand()
+        while table.step_agent():
+            assert table.score() == tuple(total) or table.turn() is None
+        cancelled += table.state.cancelled
+        total = [a + b for a, b in zip(total, hand_points(table.state), strict=True)]
+        assert table.score() == tuple(total)
+        assert table.match_over() == (max(total) >= 41 and total[0] != total[1])
+        over, chooser = table.match_over(), table.state.chooser
+        table.next_hand()
+        if over:
+            matches += 1
+            total = [0, 0]
+            assert table.state.chooser == first_chooser([list(h) for h in table.state.hands])
+        else:
+            assert table.state.chooser == (chooser + 1) % NUM_PLAYERS
+        assert table.score() == tuple(total)
+    assert cancelled > 0
+
+
+@pytest.mark.parametrize(
+    ("score", "over"), [((40, 30), False), ((41, 30), True), ((41, 41), False), ((41, 45), True)]
+)
+def test_match_ends_at_41_unless_the_teams_are_level(score, over):
+    table = Table(cancellable_deal(np.random.default_rng(13), 0), 0, [None] * NUM_PLAYERS)
+    table.past_score = score
+    assert not table.match_over()
+    table.cancel(0)  # A cancelled hand adds no points.
+    assert table.match_over() == over
+    assert [player_view(table, s)["score"] for s in (0, 1)] == [score, score[::-1]]
+
+
+def test_any_player_can_ask_for_the_next_hand_once():
+    table = Table(cancellable_deal(np.random.default_rng(14), 0), 0, [None] * NUM_PLAYERS)
+    next_hand = '{"move": 0, "type": "next"}'
+    with pytest.raises(ValueError, match="not over"):
+        apply_message(table, 3, next_hand)
+    table.cancel(0)
+    apply_message(table, 3, next_hand)
+    assert (table.state.chooser, table.turn()) == (1, 1)
+    with pytest.raises(ValueError, match="not over"):
+        apply_message(table, 2, next_hand)

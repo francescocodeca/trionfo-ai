@@ -48,10 +48,10 @@ if __name__ == "__main__":
     rng = np.random.default_rng()
 
     def make_table(people: set[int]) -> Table:
-        """Deal a hand; the holder of the 4 of denari chooses trump."""
+        """Deal the first hand; the holder of the 4 of denari chooses trump."""
         hands = deal(rng)
         seats = [None if seat in people else agent for seat in range(NUM_PLAYERS)]
-        return Table(hands, first_chooser(hands), seats)
+        return Table(hands, first_chooser(hands), seats, rng)
 
     address = "ADDRESS-OF-THIS-COMPUTER" if args.host == "0.0.0.0" else args.host
     print(f"Open http://{address}:{args.port}", flush=True)

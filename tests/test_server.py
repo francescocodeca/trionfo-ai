@@ -239,3 +239,15 @@ def test_only_abandoned_rooms_make_place_for_new_ones(make_client):
         assert client.post("/rooms", json={"people": [0]}).status_code == 200
     assert empty not in lobby.rooms
     assert played in lobby.rooms
+
+
+def test_people_are_told_who_is_not_connected(make_room):
+    connect, _ = make_room({0, 3}, chooser=1)
+    with connect(0) as first:
+        assert first.receive_json()["missing"] == [3]
+        with connect(3) as second:
+            assert first.receive_json()["missing"] == second.receive_json()["missing"] == []
+            message = first.receive_json()
+            while message["view"]["turn"] != 3:
+                message = first.receive_json()
+        assert first.receive_json()["missing"] == [3]

@@ -16,6 +16,7 @@
 <p id="status"></p>
 <p id="room"></p>
 <p id="info"></p>
+<p id="score"></p>
 <div id="trick">
   <div id="seat0" style="grid-area: me"></div>
   <div id="seat1" style="grid-area: right"></div>
@@ -47,15 +48,22 @@ function addButton(parent, text, enabled, onclick) {
 
 const sender = (action) => () => socket.send(JSON.stringify(action));
 
-function statusText(view) {
+function statusText(view, missing) {
+  if (view.match_over) {
+    return view.score[0] > view.score[1] ? "Your team wins the match!" : "Your team loses the match";
+  }
   if (view.cancelled) return "Hand cancelled";
   if (view.points) return `Hand over: you ${view.points[0]}, opponents ${view.points[1]}`;
+  if (view.turn !== 0 && missing.length) {
+    return `Not connected: ${missing.map((seat) => PLAYERS[seat]).join(", ")}`;
+  }
   if (view.turn !== 0) return `Waiting for: ${PLAYERS[view.turn]}`;
   return view.trump === null ? "Choose trump" : "Your turn";
 }
 
-function show(view) {
-  byId("status").textContent = statusText(view);
+function show(view, missing) {
+  byId("status").textContent = statusText(view, missing);
+  byId("score").textContent = `Match: you ${view.score[0]}, opponents ${view.score[1]}`;
   const cricca = view.cricca ? " with cricca" : "";
   byId("info").textContent = view.trump === null ? ""
     : `Trump: ${SUITS[view.trump]}${cricca}, chosen by: ${PLAYERS[view.chooser]}`;
@@ -76,6 +84,11 @@ function show(view) {
   }
   if (view.can_cancel) {
     addButton(byId("choices"), "Cancel the hand", true, sender({ move, type: "cancel" }));
+  }
+
+  if (view.turn === null) {
+    const text = view.match_over ? "New match" : "Next hand";
+    addButton(byId("choices"), text, true, sender({ move, type: "next" }));
   }
 
   byId("hand").replaceChildren();
@@ -103,7 +116,7 @@ function connect({ seat, token }) {
   socket = new WebSocket(`${scheme}://${location.host}/ws/${code}/${seat}?token=${token}`);
   socket.onmessage = (event) => {
     const message = JSON.parse(event.data);
-    if (message.view) show(message.view);
+    if (message.view) show(message.view, message.missing);
   };
   socket.onclose = (event) => {
     // 1000: this seat was opened in another page, so trying again would steal it back.

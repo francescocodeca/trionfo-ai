@@ -12,6 +12,7 @@ from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
+from trionfo.cards import NUM_PLAYERS
 from trionfo.table import Table, apply_message, player_view
 
 # Close code for a connection that breaks the rules of the server (RFC 6455).
@@ -90,9 +91,15 @@ class Room:
         return self.tokens.setdefault(seat, token) == token
 
     async def send_views(self) -> None:
-        """Send to each connected person the view of its own seat, and only that one."""
+        """Send to each connected person the view of its own seat, and only that one.
+
+        With the view goes the list of the people not connected, as seats relative to the
+        receiver, since the agents wait for them.
+        """
         for seat, socket in list(self.sockets.items()):
-            await _send(socket, {"view": player_view(self.table, seat)})
+            absent = sorted(self.people() - self.sockets.keys())
+            missing = [(other - seat) % NUM_PLAYERS for other in absent]
+            await _send(socket, {"view": player_view(self.table, seat), "missing": missing})
 
     async def run_agents(self) -> None:
         """Let the agents act until a person must, waiting while someone is not connected."""
@@ -134,9 +141,12 @@ class Room:
         except WebSocketDisconnect:
             pass
         finally:
-            if self.sockets.get(seat) is socket:
+            left = self.sockets.get(seat) is socket
+            if left:
                 del self.sockets[seat]
             self.last_used = time.monotonic()
+        if left:
+            await self.send_views()
 
 
 class Lobby:

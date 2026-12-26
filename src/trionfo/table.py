@@ -4,12 +4,15 @@ import json
 from collections.abc import Sequence
 from typing import Any
 
+import numpy as np
+
 from trionfo.agents import Agent
-from trionfo.cards import HAND_SIZE, NUM_CARDS, NUM_PLAYERS
+from trionfo.cards import HAND_SIZE, NUM_CARDS, NUM_PLAYERS, deal
 from trionfo.game import (
     can_cancel,
     cancel,
     choose_trump,
+    first_chooser,
     hand_points,
     legal_plays,
     legal_trump_choices,
@@ -19,9 +22,12 @@ from trionfo.game import (
     to_move,
 )
 
+# Points that end a match, counted only when a hand is over.
+WINNING_SCORE = 41
+
 
 class Table:
-    """A hand in progress that waits for the actions of people, unlike play_hand.
+    """A match whose hand in progress waits for the actions of people, unlike play_hand.
 
     The table never waits by itself: the caller reads turn, then either passes the action of a
     person or calls step_agent. People and agents go through the same methods, so every action is
@@ -30,19 +36,70 @@ class Table:
     Attributes:
         agents: Agent of each absolute seat, or None where a person sits.
         state: Complete state of the hand. It holds every player's cards: never send it to a page.
+        past_score: Points of each team in the match, without the hand in progress.
+        rng: Random generator that deals the hands after the first.
     """
 
     def __init__(
-        self, hands: list[list[int]], chooser: int, agents: Sequence[Agent | None]
+        self,
+        hands: list[list[int]],
+        chooser: int,
+        agents: Sequence[Agent | None],
+        rng: np.random.Generator | None = None,
     ) -> None:
-        """Start a hand, before trump is chosen.
+        """Start a match with its first hand, before trump is chosen.
 
         Args:
             hands: Cards dealt to each seat, as returned by ``deal``.
             chooser: Seat that chooses trump and leads the first trick.
             agents: Agent of each absolute seat, or None where a person sits.
+            rng: Random generator that deals the next hands; None for one without a fixed seed.
         """
         self.agents = list(agents)
+        self.state = new_hand(hands, chooser)
+        self.past_score = (0, 0)
+        self.rng = np.random.default_rng() if rng is None else rng
+
+    def score(self) -> tuple[int, int]:
+        """Return the points of the match.
+
+        Returns:
+            Points of team 0 (seats 0 and 2) and of team 1 (seats 1 and 3); the hand in progress
+            counts only when it is over.
+        """
+        if self.turn() is not None:
+            return self.past_score
+        points = hand_points(self.state)
+        return self.past_score[0] + points[0], self.past_score[1] + points[1]
+
+    def match_over(self) -> bool:
+        """Return whether the match has a winner.
+
+        Returns:
+            True if the hand is over, a team has at least WINNING_SCORE points and the teams are
+            not level; the team with more points wins. Level teams play another hand.
+        """
+        score = self.score()
+        return self.turn() is None and max(score) >= WINNING_SCORE and score[0] != score[1]
+
+    def next_hand(self) -> None:
+        """Deal the next hand of the match, or the first of a new match if this one is over.
+
+        Within a match the next player in play order chooses trump, also after a cancelled hand;
+        in the first hand of a match it is the holder of the 4 of denari.
+
+        Raises:
+            ValueError: If the hand in progress is not over.
+        """
+        if self.turn() is not None:
+            raise ValueError("The hand is not over")
+        hands = deal(self.rng)
+        if self.match_over():
+            self.past_score = (0, 0)
+            chooser = first_chooser(hands)
+        else:
+            self.past_score = self.score()
+            chooser = (self.state.chooser + 1) % NUM_PLAYERS
         self.state = new_hand(hands, chooser)
 
     def turn(self) -> int | None:
@@ -166,7 +223,7 @@ def player_view(table: Table, seat: int) -> dict[str, Any]:
         cricca; leader and trick, for the current trick; last_trick, as (leader, cards) or None;
         cards_left, by relative seat; legal_cards, trump_choices and can_cancel, empty or False
         unless the player must take that decision now; cancelled; points of the player's team and
-        of the other, or None before the end.
+        of the other, or None before the end; score of the match, in the same order; match_over.
     """
     state = table.state
     obs = observation(state, seat)
@@ -174,6 +231,7 @@ def player_view(table: Table, seat: int) -> dict[str, Any]:
     choosing = turn == seat and state.trump is None
     playing = turn == seat and state.trump is not None
     points = hand_points(state) if turn is None else None
+    score = table.score()
     return {
         "move": table.move(),
         "hand": obs.hand,
@@ -190,6 +248,8 @@ def player_view(table: Table, seat: int) -> dict[str, Any]:
         "can_cancel": choosing and can_cancel(state),
         "cancelled": state.cancelled,
         "points": None if points is None else (points[seat % 2], points[1 - seat % 2]),
+        "score": (score[seat % 2], score[1 - seat % 2]),
+        "match_over": table.match_over(),
     }
 
 
@@ -197,10 +257,10 @@ def apply_message(table: Table, seat: int, text: str) -> None:
     """Take the action written in a message from the page of one player.
 
     The message is a JSON object: {"type": "card", "card": 12}, or {"type": "trump", "trump": 1,
-    "cricca": false}, or {"type": "cancel"}, always with the "move" of the view it answers:
-    without it, the second of two quick clicks could be taken as the player's next card. The
-    message comes from outside, so nothing in it is trusted; the seat is not read from it but
-    given by the server, which knows whose connection it is.
+    "cricca": false}, or {"type": "cancel"}, or {"type": "next"} for the next hand. It always has
+    the "move" of the view it answers: without it, the second of two quick clicks could be taken
+    as the player's next card. The message comes from outside, so nothing in it is trusted; the
+    seat is not read from it but given by the server, which knows whose connection it is.
 
     Args:
         table: Table with the hand in progress.
@@ -208,7 +268,7 @@ def apply_message(table: Table, seat: int, text: str) -> None:
         text: The message as received.
 
     Raises:
-        ValueError: If the message is not one of the three above, or the action is not allowed
+        ValueError: If the message is not one of those above, or the action is not allowed
             now; the hand is left as it was.
     """
     message = json.loads(text)
@@ -224,5 +284,7 @@ def apply_message(table: Table, seat: int, text: str) -> None:
             table.choose_trump(seat, trump, cricca)
         case {"type": "cancel"}:
             table.cancel(seat)
+        case {"type": "next"}:
+            table.next_hand()
         case _:
             raise ValueError("Unknown message")
