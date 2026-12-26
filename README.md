@@ -12,6 +12,11 @@ duplicate format; 11 points are at stake in each hand). The repository also prov
 as a PettingZoo environment, and tests
 [a language model](#a-language-model-at-the-table) as a player.
 
+**[Play against it in the browser](https://trionfo-ma7u.onrender.com)**, alone or with friends. The
+free server sleeps when nobody is playing, so the first visit may take about a minute.
+
+![The table in the browser, with the cards of a deck of 1850](docs/table.webp)
+
 ## The game in brief
 
 Trionfo is played by four players in two teams; partners sit opposite each other and may not
@@ -53,9 +58,10 @@ communicate. It is close to Marafon (Beccaccino) from Romagna, without its signa
 - **A noisy reward.** The only reward is the team's points at the end of the hand, and they depend
   heavily on the deal. Telling a better agent from a luckier one takes many hands, played in
   duplicate format, and a confidence interval on every comparison.
-- **No prior work.** We found no published AI for Trionfo or Marafon, and no Italian card game is
-  in OpenSpiel, RLCard or PettingZoo, so the engine, the baselines and the evaluation are all
-  built here.
+- **Little prior work.** We found no AI for Trionfo and no paper on Marafon. An
+  [open project in progress](#references) trains agents for Marafon, and no Italian card game is in
+  OpenSpiel, RLCard or PettingZoo, so the engine, the baselines and the evaluation are all built
+  here.
 
 ## The game engine
 
@@ -419,6 +425,32 @@ for agent in env.agent_iter():
 It prints the final reward of each agent, for example `player_0 3.0` and `player_1 -3.0`.
 PettingZoo is an optional dependency: install it with `pip install -e ".[env]"`.
 
+## Playing in the browser
+
+Opening [the site](https://trionfo-ma7u.onrender.com) gives a table with the agent at the other
+three seats. Any of them can be opened to a person, who joins with a link; one to four people can
+play, and a seat can pass from a person to the agent and back in the middle of a hand. Hands follow
+each other in a match to 41 points, but the agent still maximises the points of the single hand.
+
+- **The server decides, the page draws.** Rules and state stay on the server, which checks every
+  message: format, turn and legality. The page knows no rule of the game.
+- **Hidden information.** Each page receives only what its player can see. A test deals the other
+  players' cards again at every point of a hand and checks that the view does not change.
+- **No PyTorch on the server.** The trained networks are exported to numpy arrays and evaluated with
+  two matrix products. Over 1,000 deals this version made the same decisions as the PyTorch one. The
+  server used 92 MB of memory with 50 hands played at once, which fits a free instance.
+- **Connections drop.** A secret kept by the browser gives a player the seat back after a
+  reload, and the agents wait for people who are not connected.
+
+To run it on your computer, with the weights described [below](#pretrained-models):
+
+```bash
+python scripts/play_server.py
+```
+
+`render.yaml` is the configuration of the online version, updated after each commit that passes
+the tests.
+
 ## Repository structure
 
 ```text
@@ -436,6 +468,10 @@ src/trionfo/
     evaluation.py    duplicate-format comparisons and confidence intervals
     env.py           PettingZoo environment
     llm.py           language model agent: prompts, reading of the answers, lessons
+    numpy_q.py       the trained networks in numpy, to play without PyTorch
+    table.py         match between people and agents, and the view of each player
+    server.py        web server: tables with a code, seats, WebSocket connections
+    static/          page of the game: HTML, style, script and card images
 tests/               one test file per module
 notebooks/           experiments, in order
     01_heuristic_vs_random     reference opponents
@@ -453,7 +489,10 @@ notebooks/           experiments, in order
     13_cancel_head             learned cancel decision
     14_complete_agent          complete agent against the heuristic, 10,000 deals
 scripts/             experiments with the language model (`llm_*.py`) and noise of training
-                     (`training_noise_*.py`: train, evaluate, measure)
+                     (`training_noise_*.py`: train, evaluate, measure); `play_server.py` starts the
+                     web server, `export_weights.py` writes the numpy weights
+docs/                image of this README
+render.yaml          configuration of the online server, with `requirements-server.txt`
 pyproject.toml       package, optional dependencies, ruff and pytest settings
 environment.yml      conda environment (Python 3.12)
 ```
@@ -496,7 +535,7 @@ deals about 3 minutes.
 
 ### Pretrained models
 
-To skip the training, download the three models of the complete agent from the
+To skip the training, download the models of the complete agent from the
 [v0.1.0 release](https://github.com/francescocodeca/trionfo-ai/releases/tag/v0.1.0) and put them
 in `checkpoints/`:
 
@@ -505,8 +544,10 @@ in `checkpoints/`:
 | `long_with_chi_200000.pt` | 3.5 MB | card network, 200,000 hands of self-play |
 | `second_share_200000.pt` | 3.5 MB | card network trained with the second-choice trump forced |
 | `cancel_head.pt` | 5 KB | trump head: chooses trump and decides whether to cancel |
+| `long_with_chi_200000.npz` | 1.2 MB | weights of the card network in numpy, for the web server |
+| `cancel_head.npz` | 4 KB | weights of the trump head in numpy, for the web server |
 
-With them, `14_complete_agent` reproduces the results of the complete agent in about 6 minutes.
+With the `.pt` files, `14_complete_agent` reproduces the results of the complete agent in about 6 minutes.
 
 ## References
 
@@ -534,6 +575,15 @@ With them, `14_complete_agent` reproduces the results of the complete agent in a
   have a chance to beat your grandparents at Briscola thanks to Deep Reinforcement Learning*
   ([record](https://thesis.unipd.it/handle/20.500.12608/52278)), both 2022/23.
 
+- **Marafon.** F. Fabiani, [alpha-maraffa](https://github.com/federico-fabiani/alpha-maraffa), an
+  open project with a web app and experiments in reinforcement learning on Marafon, first with PPO
+  and then in the style of AlphaZero (branch `webapp`, seen in December 2026).
+- **Cards.** Deck made in Viterbo about 1850,
+  [Source gallica.bnf.fr / Bibliothèque nationale de France](https://gallica.bnf.fr/ark:/12148/btv1b10509168k).
+  Two missing cards were rebuilt from others of the same deck: see
+  [SOURCES.md](src/trionfo/static/cards/SOURCES.md).
+
 ## License
 
-[MIT](LICENSE).
+[MIT](LICENSE), except the card images, which follow the conditions in
+[SOURCES.md](src/trionfo/static/cards/SOURCES.md).
