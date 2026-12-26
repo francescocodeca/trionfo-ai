@@ -1,22 +1,26 @@
 """Web server that lets people play at a table from their browsers, over WebSockets."""
 
 import asyncio
+import json
 import secrets
 import time
 from collections.abc import Callable
 from contextlib import suppress
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any
 
 from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse
-from pydantic import BaseModel, Field
 
+from trionfo.agents import Agent
 from trionfo.cards import NUM_PLAYERS
 from trionfo.table import Table, apply_message, player_view
 
-# Close code for a connection that breaks the rules of the server (RFC 6455).
-POLICY_VIOLATION = 1008
+# Seat of the person who opens a table: the only one who decides who sits where.
+HOST = 0
+# Codes sent to a page when its connection is closed, in the range left to applications.
+SEAT_LOST = 4001
+NO_ROOM = 4004
 PAGE = Path(__file__).parent / "static" / "index.html"
 # Letters and digits of the room codes, without those easily confused: I, L, O, 0 and 1.
 CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
@@ -34,14 +38,15 @@ async def _send(socket: WebSocket, message: dict[str, Any]) -> None:
         await socket.send_json(message)
 
 
-async def _close(socket: WebSocket) -> None:
+async def _close(socket: WebSocket, code: int = 1000) -> None:
     """Close a connection, even if it is already dead, as after a phone loses its network.
 
     Args:
         socket: Connection to close.
+        code: Reason of the closure, read by the page.
     """
     with suppress(WebSocketDisconnect, RuntimeError):
-        await socket.close()
+        await socket.close(code)
 
 
 class Room:
@@ -49,6 +54,8 @@ class Room:
 
     Attributes:
         table: Table with the hand in progress.
+        agent: Agent that takes every seat without a person.
+        started: Whether the host has started the match; before, nobody sees any card.
         delay: Seconds to wait before each action of an agent, so that people can follow.
         sockets: Open connection of each connected person, by absolute seat.
         tokens: Secret of the browser that took each seat, by absolute seat.
@@ -56,14 +63,17 @@ class Room:
         lock: Held while the hand changes, so that two connections never change it together.
     """
 
-    def __init__(self, table: Table, delay: float = 1.0) -> None:
+    def __init__(self, table: Table, agent: Agent, delay: float = 1.0) -> None:
         """Open a room where nobody is connected yet.
 
         Args:
             table: Table with the hand to play.
+            agent: Agent that takes every seat without a person.
             delay: Seconds to wait before each action of an agent.
         """
         self.table = table
+        self.agent = agent
+        self.started = False
         self.delay = delay
         self.sockets: dict[int, WebSocket] = {}
         self.tokens: dict[int, str] = {}
@@ -77,7 +87,7 @@ class Room:
     def claim(self, seat: int, token: str) -> bool:
         """Take a seat, or take it back after a page is reloaded.
 
-        The first token to ask for a seat owns it for as long as the room exists.
+        The first token to ask for a seat owns it until the host gives the seat to an agent.
 
         Args:
             seat: Absolute seat asked for.
@@ -90,19 +100,84 @@ class Room:
             return False
         return self.tokens.setdefault(seat, token) == token
 
-    async def send_views(self) -> None:
-        """Send to each connected person the view of its own seat, and only that one.
+    def occupant(self, seat: int) -> str:
+        """Return who is at a seat, in the words the page understands.
 
-        With the view goes the list of the people not connected, as seats relative to the
-        receiver, since the agents wait for them.
+        Args:
+            seat: Absolute seat.
+
+        Returns:
+            "ai"; "here" for a connected person; "away" for a person who took the seat but is not
+            connected; "free" if the seat waits for a person.
+        """
+        if seat not in self.people():
+            return "ai"
+        if seat in self.sockets:
+            return "here"
+        return "away" if seat in self.tokens else "free"
+
+    async def send_views(self) -> None:
+        """Send to each connected person who is at the table and the view of its own seat only.
+
+        Seats are relative to the receiver, as in player_view. There is no view before the start.
         """
         for seat, socket in list(self.sockets.items()):
-            absent = sorted(self.people() - self.sockets.keys())
-            missing = [(other - seat) % NUM_PLAYERS for other in absent]
-            await _send(socket, {"view": player_view(self.table, seat), "missing": missing})
+            message = {
+                "seats": [self.occupant((seat + r) % NUM_PLAYERS) for r in range(NUM_PLAYERS)],
+                "view": player_view(self.table, seat) if self.started else None,
+            }
+            await _send(socket, message)
+
+    async def set_person(self, seat: int, person: bool) -> None:
+        """Open a seat to a person or give it to the agent, also in the middle of a hand.
+
+        The cards stay with the seat, so whoever arrives goes on with them. A person who loses the
+        seat is disconnected.
+
+        Args:
+            seat: Absolute seat to change, not the one of the host.
+            person: True for a person, False for the agent.
+        """
+        if person:
+            self.table.agents[seat] = None
+            return
+        self.table.agents[seat] = self.agent
+        self.tokens.pop(seat, None)
+        socket = self.sockets.pop(seat, None)
+        if socket is not None:
+            await _close(socket, SEAT_LOST)
+
+    async def act(self, seat: int, text: str) -> None:
+        """Take the action in a message: one of the host about the room, or one of the game.
+
+        The host sends {"type": "seat", "seat": 2, "person": true} to change a seat, and
+        {"type": "start"} to start the match. The others are described in apply_message.
+
+        Args:
+            seat: Absolute seat of the player who sent the message.
+            text: The message as received; nothing in it is trusted.
+
+        Raises:
+            ValueError: If the message is not valid or not allowed now.
+        """
+        match json.loads(text):
+            case {"type": "seat", "seat": int(other), "person": bool(person)} if seat == HOST:
+                if other == HOST or not 0 <= other < NUM_PLAYERS:
+                    raise ValueError(f"Seat {other} cannot be changed")
+                await self.set_person(other, person)
+            case {"type": "start"} if seat == HOST:
+                if self.people() != self.sockets.keys():
+                    raise ValueError("Someone is not connected")
+                self.started = True
+            case _ if self.started:
+                apply_message(self.table, seat, text)
+            case _:
+                raise ValueError("The match has not started")
 
     async def run_agents(self) -> None:
         """Let the agents act until a person must, waiting while someone is not connected."""
+        if not self.started:
+            return
         people = self.people()
         while self.table.turn() not in people | {None} and people <= self.sockets.keys():
             await asyncio.sleep(self.delay)
@@ -131,8 +206,10 @@ class Room:
             while self.sockets.get(seat) is socket:
                 text = await socket.receive_text()
                 async with self.lock:
+                    if self.sockets.get(seat) is not socket:
+                        break  # The seat was lost while waiting for the lock.
                     try:
-                        apply_message(self.table, seat, text)
+                        await self.act(seat, text)
                     except ValueError as error:
                         await _send(socket, {"error": str(error)})
                         continue
@@ -153,7 +230,9 @@ class Lobby:
     """The open rooms, each with the code people use to find it.
 
     Attributes:
-        make_table: Function that deals a hand, given the absolute seats of the people.
+        make_table: Function that deals a hand, with a person at the seat of the host and the
+            agent at the others.
+        agent: Agent that takes every seat without a person.
         delay: Seconds each room waits before an action of an agent.
         max_rooms: Most rooms open together, so that nobody can fill the memory of the server.
         max_idle: Seconds after which a room with nobody connected may be removed.
@@ -162,30 +241,30 @@ class Lobby:
 
     def __init__(
         self,
-        make_table: Callable[[set[int]], Table],
+        make_table: Callable[[], Table],
+        agent: Agent,
         delay: float = 1.0,
-        max_rooms: int = 200,
+        max_rooms: int = 1000,
         max_idle: float = 3600.0,
     ) -> None:
         """Start without rooms.
 
         Args:
-            make_table: Function that deals a hand, given the absolute seats of the people.
+            make_table: Function that deals a hand, with a person only at the seat of the host.
+            agent: Agent that takes every seat without a person.
             delay: Seconds each room waits before an action of an agent.
             max_rooms: Most rooms open together.
             max_idle: Seconds after which a room with nobody connected may be removed.
         """
         self.make_table = make_table
+        self.agent = agent
         self.delay = delay
         self.max_rooms = max_rooms
         self.max_idle = max_idle
         self.rooms: dict[str, Room] = {}
 
-    def open_room(self, people: set[int]) -> str:
+    def open_room(self) -> str:
         """Open a room, after removing the abandoned ones.
-
-        Args:
-            people: Absolute seats reserved to people; agents play the others.
 
         Returns:
             The code of the room, drawn from a generator that cannot be predicted.
@@ -201,18 +280,8 @@ class Lobby:
             self.rooms
         ):
             pass
-        self.rooms[code] = Room(self.make_table(people), self.delay)
+        self.rooms[code] = Room(self.make_table(), self.agent, self.delay)
         return code
-
-
-class NewRoom(BaseModel):
-    """Request to open a room.
-
-    Attributes:
-        people: Absolute seats reserved to people, at least one.
-    """
-
-    people: set[Literal[0, 1, 2, 3]] = Field(min_length=1)
 
 
 def create_app(lobby: Lobby) -> FastAPI:
@@ -232,9 +301,9 @@ def create_app(lobby: Lobby) -> FastAPI:
         return FileResponse(PAGE)
 
     @app.post("/rooms")
-    async def open_room(request: NewRoom) -> dict[str, str]:
+    async def open_room() -> dict[str, str]:
         try:
-            return {"code": lobby.open_room(set(request.people))}
+            return {"code": lobby.open_room()}
         except RuntimeError as error:
             raise HTTPException(503, str(error)) from error
 
@@ -247,11 +316,12 @@ def create_app(lobby: Lobby) -> FastAPI:
 
     @app.websocket("/ws/{code}/{seat}")
     async def connect(socket: WebSocket, code: str, seat: int, token: str = "") -> None:
+        # Accepted even when refused, or the page could not read the reason.
+        await socket.accept()
         room = lobby.rooms.get(code)
         if room is None or not room.claim(seat, token):
-            await socket.close(POLICY_VIOLATION)
+            await _close(socket, NO_ROOM if room is None else SEAT_LOST)
             return
-        await socket.accept()
         await room.serve(seat, socket)
 
     return app
