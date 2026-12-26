@@ -10,7 +10,8 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
+from fastapi.staticfiles import StaticFiles
 
 from trionfo.agents import Agent
 from trionfo.cards import NUM_PLAYERS
@@ -21,7 +22,7 @@ HOST = 0
 # Codes sent to a page when its connection is closed, in the range left to applications.
 SEAT_LOST = 4001
 NO_ROOM = 4004
-PAGE = Path(__file__).parent / "static" / "index.html"
+STATIC = Path(__file__).parent / "static"
 # Letters and digits of the room codes, without those easily confused: I, L, O, 0 and 1.
 CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
 CODE_LENGTH = 5
@@ -47,6 +48,27 @@ async def _close(socket: WebSocket, code: int = 1000) -> None:
     """
     with suppress(WebSocketDisconnect, RuntimeError):
         await socket.close(code)
+
+
+class PageFiles(StaticFiles):
+    """Files of the page, which browsers must check for changes before using a stored copy.
+
+    Without this, after an update a browser could run the old script with the new page.
+    """
+
+    def file_response(self, *args: Any, **kwargs: Any) -> Response:
+        """Return a file, adding the header that asks for the check.
+
+        Args:
+            *args: Passed to StaticFiles.
+            **kwargs: Passed to StaticFiles.
+
+        Returns:
+            The file, or a short "not modified" answer if the stored copy is still good.
+        """
+        response = super().file_response(*args, **kwargs)
+        response.headers["Cache-Control"] = "no-cache"
+        return response
 
 
 class Room:
@@ -291,14 +313,16 @@ def create_app(lobby: Lobby) -> FastAPI:
         lobby: The rooms to serve, usually none at the start.
 
     Returns:
-        The application: the page at /, POST /rooms to open a room, GET /rooms/{code} for its
-        seats, and /ws/{code}/{seat}?token=... for the connection of each person.
+        The application: the page at /, its files in /static, POST /rooms to open a room,
+        GET /rooms/{code} for its free seats, and /ws/{code}/{seat}?token=... for the connection
+        of each person.
     """
     app = FastAPI()
+    app.mount("/static", PageFiles(directory=STATIC))
 
     @app.get("/")
     async def page() -> FileResponse:
-        return FileResponse(PAGE)
+        return FileResponse(STATIC / "index.html")
 
     @app.post("/rooms")
     async def open_room() -> dict[str, str]:

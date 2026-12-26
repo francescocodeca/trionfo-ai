@@ -12,7 +12,7 @@ from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
 from trionfo.agents import FixedTrumpAgent, HeuristicAgent
-from trionfo.cards import NUM_PLAYERS, RANK_NAMES, SUIT_NAMES, deal
+from trionfo.cards import NUM_CARDS, NUM_PLAYERS, RANK_NAMES, SUIT_NAMES, deal
 from trionfo.server import CODE_LENGTH, HOST, NO_ROOM, SEAT_LOST, Lobby, create_app
 from trionfo.table import Table
 
@@ -180,12 +180,19 @@ def test_seats_of_agents_and_unknown_seats_are_refused(make_room, seat):
     assert_refused(connect(seat), SEAT_LOST)
 
 
-def test_page_is_served_and_names_the_cards_as_the_engine_does(make_client):
-    response = make_client(make_lobby()).get("/")
-    assert response.status_code == 200
-    names = {k: json.loads(v) for k, v in re.findall(r"const (\w+) = (\[.*\]);", response.text)}
+def test_page_names_the_cards_as_the_engine_does_and_has_their_images(make_client):
+    client = make_client(make_lobby())
+    page = client.get("/")
+    assert page.status_code == 200
+    for path in re.findall(r'(?:src|href)="(/[^"]+)"', page.text):
+        assert client.get(path).status_code == 200
+    script = client.get("/static/app.js").text
+    names = {k: json.loads(v) for k, v in re.findall(r"const ([A-Z]+) = (\[.*\]);", script)}
     assert names["SUITS"] == list(SUIT_NAMES)
     assert names["RANKS"] == list(RANK_NAMES)
+    images = [*range(NUM_CARDS), "back", *(f"suit-{name}" for name in SUIT_NAMES)]
+    for name in images:
+        assert client.get(f"/static/cards/{name}.webp").status_code == 200
 
 
 def test_a_seat_belongs_to_the_first_browser_that_takes_it(make_room):

@@ -40,7 +40,7 @@ web = [
 where = ["src"]
 
 [tool.setuptools.package-data]
-trionfo = ["static/*"]
+trionfo = ["static/**/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
